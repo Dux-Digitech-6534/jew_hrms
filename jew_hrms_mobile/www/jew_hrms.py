@@ -15,7 +15,7 @@ def _user_live_scan():
 			return False
 		employee = frappe.db.get_value("Employee", {"user_id": user, "status": "Active"}, "name")
 		from jew_hrms_mobile import liveness_service
-		return bool(employee and liveness_service.employee_flag(employee))
+		return bool(employee and liveness_service.active_for(employee))
 	except Exception:
 		return False
 

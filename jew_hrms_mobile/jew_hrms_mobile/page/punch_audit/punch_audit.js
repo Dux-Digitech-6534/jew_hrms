@@ -347,12 +347,16 @@ function jewPunchAuditBuild(page) {
 	// ---- DS markup helpers
 	const pill = (icon, label, value, tint, num) => '<span class="fpill"><span class="tile t-' + (tint || "mut") + '">' + ic(icon, 13) + '</span>' + (label ? '<span class="k">' + label + ':</span>' : "") + '<span class="v' + (num ? " n" : "") + '">' + esc(value) + '</span></span>';
 	const tag = (t, label) => '<span class="tag ' + t + '">' + label + '</span>';
+	const FLAG_CHIPS = [["all", "All flags"], ["MOCK", "Mock GPS"], ["SAMEPT", "Same GPS point"], ["TRAVEL", "Too fast travel"], ["SHARED", "Shared device"], ["NEWDEV", "New device"], ["DRIFT", "Clock"], ["FLAT", "Flat face"], ["CENTRE", "GPS at centre"]];
 	function flagTag(f) {
 		if (f.k === "MANUAL") return tag("draft", "HR manual");
 		if (f.k === "SHARED") return tag("err", "Shared device · " + f.n + " employees");
 		if (f.k === "NEWDEV") return tag("pending", "New device");
 		if (f.k === "DRIFT") { const m = Math.round(f.v / 60); return tag(Math.abs(f.v) >= 600 ? "err" : "pending", "Clock " + (m > 0 ? "+" : "") + m + " min"); }
 		if (f.k === "FLAT") return tag("pending", "Flat face score");
+		if (f.k === "MOCK") return tag("err", "Mock GPS");
+		if (f.k === "SAMEPT") return tag("pending", "Same GPS point");
+		if (f.k === "TRAVEL") return tag("err", "Too fast · " + f.km + " km / " + f.min + " min");
 		return tag("pending", "GPS at centre");
 	}
 	const photoUrl = (p) => "/api/method/" + API + "get_punch_photo?name=" + encodeURIComponent(p.audit) + "&kind=punch";
@@ -1298,6 +1302,9 @@ function jewPunchAuditBuild(page) {
 		syncRpControls(); renderEmpModal();
 		const flaggedList = list.filter((p) => p.flagged);
 		let tabList = S.tab === "sus" ? flaggedList.slice().sort((a, b) => b.sev - a.sev) : (S.onlyFlag ? flaggedList : list);
+		const flHas = (p, k) => k === "all" || p.flags.some((f) => f.k === k);
+		if (S.tab === "sus" && S.flagChip && S.flagChip !== "all") tabList = tabList.filter((p) => flHas(p, S.flagChip));
+		const flagBar = () => '<div class="xbar">' + FLAG_CHIPS.map((x) => '<button type="button" class="xchip' + ((S.flagChip || "all") === x[0] ? " on" : "") + '" data-flc="' + x[0] + '">' + x[1] + ' <span class="n">' + flaggedList.filter((p) => flHas(p, x[0])).length + '</span></button>').join("") + '</div>';
 		if (S.kpi === "flag") tabList = flaggedList; if (S.kpi === "shared") tabList = list.filter(isShared); if (S.kpi === "drift") tabList = list.filter(isDrift);
 		const devCount = new Set(list.filter((p) => p.dev).map((p) => p.dev)).size, empCount = new Set(list.map((p) => p.employee)).size, npBadge = NPD ? npStats().missing.length : "…", exBadge = EXD ? exBase().filter((e) => e.c.late_punch || e.c.early_punch || e.c.inc || e.c.pend).length : "…";
 		$$("tabs").innerHTML =
@@ -1319,7 +1326,7 @@ function jewPunchAuditBuild(page) {
 		if (isRp()) { v.innerHTML = S.tab === "rep" ? repView() : lvView(); S.anim = false; return; }
 		if (loading) { v.innerHTML = '<div class="card accent turn"><div class="empty"><img class="mascot" src="' + MASCOT + '" alt=""><h3><span class="shim">Reading punch data…</span></h3><p>Collecting punches, photos and devices for the selected dates.</p></div></div>'; S.anim = false; return; }
 		if (loadError) { v.innerHTML = '<div class="card accent"><div class="empty"><h3>Could not load punches</h3><p>' + esc(loadError) + '</p></div></div>'; return; }
-		if (S.tab === "np") v.innerHTML = notPunchedView(); else if (S.tab === "ex") v.innerHTML = exView(); else if (S.tab === "mon") { const ml = S.kpi ? tabList : (S.onlyFlag ? flaggedList : list); v.innerHTML = S.empView ? dayCardsView(ml) : monthView(ml); } else if (S.tab === "dev") v.innerHTML = deviceView(list); else if (S.tab === "emp") v.innerHTML = employeeView(list); else v.innerHTML = punchTable(tabList, S.tab === "sus" || S.kpi === "flag");
+		if (S.tab === "np") v.innerHTML = notPunchedView(); else if (S.tab === "ex") v.innerHTML = exView(); else if (S.tab === "mon") { const ml = S.kpi ? tabList : (S.onlyFlag ? flaggedList : list); v.innerHTML = S.empView ? dayCardsView(ml) : monthView(ml); } else if (S.tab === "dev") v.innerHTML = deviceView(list); else if (S.tab === "emp") v.innerHTML = employeeView(list); else v.innerHTML = (S.tab === "sus" ? flagBar() : "") + punchTable(tabList, S.tab === "sus" || S.kpi === "flag");
 		S.anim = false;
 	}
 	function buildLegend() {
@@ -1327,6 +1334,9 @@ function jewPunchAuditBuild(page) {
 			["pending", "New device", "Not their usual phone", "The punch came from a device that is not the one this employee normally uses (their most-used phone over the last 60 days)."],
 			["pending", "Clock drift", "Phone clock is off", "The app sends the phone’s own time. A gap of 2 minutes or more can mean the phone’s clock was changed."],
 			["pending", "Flat face score", "Same distance every time", "A live face gives slightly different distances day to day. An almost constant value over the last 6 punches can mean the same photo is being shown."],
+			["err", "Mock GPS", "Same exact point, tiny accuracy", "The exact same GPS point on two different days with accuracy of a few metres. Fake-location apps do this; real GPS never does. New punches like this are blocked."],
+			["pending", "Same GPS point", "Same exact point", "The identical GPS point on two different days, with normal accuracy. Can be a cached location; check the photo and device."],
+			["err", "Too fast travel", "Impossible distance", "Two punches of one employee more than 5 km apart, faster than a vehicle can travel. One location is probably fake."],
 			["pending", "GPS at centre", "Always the exact centre", "Real GPS drifts by a few metres. Landing on the centre of the site on the last 6 punches can point to a mock-location app."]];
 		$$("legendBox").innerHTML = R.map((r) => '<div class="rule">' + tag(r[0], r[1]) + '<b>' + r[2] + '</b><p>' + r[3] + '</p></div>').join("")
 			+ '<div class="rule ph">' + tag("phase", "Liveness") + '<b>Liveness check</b><p>When active liveness is switched on for the site, a punch that fails the blink / head-turn challenge is rejected before it is saved. Its score, when available, appears in the punch details.</p></div>';
@@ -1343,7 +1353,10 @@ function jewPunchAuditBuild(page) {
 			NEWDEV: ["Not this employee’s usual phone", d && d.primary_device ? esc(p.name) + " normally punches from " + esc(d.primary_device) + ". This one is different." : "This is a different phone from the one this employee normally uses."],
 			DRIFT: ["Phone clock is " + Math.abs(Math.round(f.v / 60)) + " minutes " + (f.v > 0 ? "ahead of" : "behind") + " the server", "The app sends the phone’s own time. A gap this large can mean the phone’s clock was changed."],
 			FLAT: ["Face distance is almost identical every time" + (p.face != null ? " (" + p.face.toFixed(3) + ")" : ""), "A live face gives slightly different distances day to day. A near-constant value over the last 6 punches can mean the same photo is being shown."],
-			CENTRE: ["GPS sits at the centre of the site" + (p.dist != null ? " (" + p.dist + " m)" : ""), "Real GPS drifts by a few metres. Landing on the centre on each of the last 6 punches can point to a mock-location app."]
+			CENTRE: ["GPS sits at the centre of the site" + (p.dist != null ? " (" + p.dist + " m)" : ""), "Real GPS drifts by a few metres. Landing on the centre on each of the last 6 punches can point to a mock-location app."],
+			MOCK: ["Fake (mock) GPS" + (p.acc != null ? " · accuracy " + p.acc + " m" : ""), "This exact GPS point (to 1 cm) was also sent on another day, with a tiny accuracy. Real GPS never repeats like this; fake-location apps do. New punches like this are now blocked."],
+			SAMEPT: ["Same GPS point as on another day", "The phone sent the identical point on two different days. It can be a cached location or a fake-location app. Check the photo and device."],
+			TRAVEL: ["Moved " + f.km + " km in " + f.min + " min", "Compared with this employee's previous punch the phone moved faster than a vehicle can. One of the two locations is probably fake."]
 		};
 		return T[f.k] || ["Flag", ""];
 	}
@@ -1479,6 +1492,7 @@ function jewPunchAuditBuild(page) {
 		const wb = ev.target.closest("[data-wa]"); if (wb) { openWa(wb.dataset.wa, S.tab === "np" ? "np" : S.tab === "mon" ? "mon" : "rp"); return; }
 		const lsw = ev.target.closest("[data-lc]"); if (lsw) { if (!lsw.disabled) toggleLive(lsw.dataset.lc); return; }
 		const lcc = ev.target.closest("[data-lcc]"); if (lcc) { S.lcChip = lcc.dataset.lcc; S.anim = false; render(); return; }
+		const flc = ev.target.closest("[data-flc]"); if (flc) { S.flagChip = flc.dataset.flc; S.anim = false; render(); return; }
 		const tcc = ev.target.closest("[data-tcc]"); if (tcc) { S.tcChip = tcc.dataset.tcc; S.tcEmp = null; S.anim = false; render(); return; }
 		const tce = ev.target.closest("[data-tce]"); if (tce) { S.tcEmp = S.tcEmp === tce.dataset.tce ? null : tce.dataset.tce; S.anim = false; render(); return; }
 		const rb = ev.target.closest("[data-rp]"); if (rb) { rpAction(rb); return; }
@@ -1543,7 +1557,7 @@ function jewPunchAuditBuild(page) {
 	$$("exportBtn").addEventListener("click", () => {
 		if (isRp()) { rpExport(S.rpEmp); return; }
 		if (S.tab === "tc") { const b = rangeArgs(); b.filters = JSON.stringify({ q: S.q, dept: S.dept, proj: S.proj, level: S.tcChip }); window.open("/api/method/" + API + "export_time_change?" + new URLSearchParams(b).toString(), "_blank"); toast("Preparing the Excel file…"); return; }
-		const a = rangeArgs(); a.filters = JSON.stringify({ q: S.q, dept: S.dept, loc: S.loc, proj: S.proj, type: S.type, src: S.src, dev: S.dev, only_flag: S.onlyFlag ? 1 : 0, only_photo: S.onlyPhoto ? 1 : 0, kpi: S.kpi || "" });
+		const a = rangeArgs(); a.filters = JSON.stringify({ q: S.q, dept: S.dept, loc: S.loc, proj: S.proj, type: S.type, src: S.src, dev: S.dev, only_flag: (S.onlyFlag || S.tab === "sus") ? 1 : 0, flag: S.tab === "sus" ? (S.flagChip || "") : "", only_photo: S.onlyPhoto ? 1 : 0, kpi: S.kpi || "" });
 		if (S.tab === "ex") { const b = rangeArgs(); b.filters = JSON.stringify({ q: S.q, dept: S.dept, loc: S.loc, proj: S.proj, chip: S.exChip }); window.open("/api/method/" + API + "export_exceptions?" + new URLSearchParams(b).toString(), "_blank"); } else if (S.tab === "np") { const b = rangeArgs(); b.filters = JSON.stringify({ q: S.q, dept: S.dept, loc: S.loc, proj: S.proj, only_login: S.npLogin ? 1 : 0, hide_covered: S.npHide ? 1 : 0 }); window.open("/api/method/" + API + "export_not_punched?" + new URLSearchParams(b).toString(), "_blank"); } else window.open("/api/method/" + API + "export_punch_audit?" + new URLSearchParams(a).toString(), "_blank");
 		toast("Preparing the Excel file…");
 	});

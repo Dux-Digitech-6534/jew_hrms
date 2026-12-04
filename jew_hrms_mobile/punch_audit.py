@@ -619,6 +619,28 @@ def _compute_flags(rows):
 		pts = [r for r in lst if r["source"] == "Mobile" and r["dist"] is not None][:PATTERN_WINDOW]
 		if len(pts) == PATTERN_WINDOW and statistics.median([r["dist"] for r in pts]) < flt(_hr_live("a.centre", CENTRE_METRES)):
 			centre.update(r["id"] for r in pts)
+	# Fake GPS: the exact same point (7 decimals) on two different days. Tiny accuracy = MOCK (fake-location app), else SAMEPT.
+	# Too fast: two punches of one employee further apart than a.speed km/h allows (more than 5 km apart).
+	pt_days = defaultdict(set)
+	for r in rows:
+		if r["lat"] and r["lon"] and r["source"] == "Mobile":
+			pt_days[(r["employee"], round(r["lat"], 7), round(r["lon"], 7))].add(r["date"])
+	mock_acc, speed = flt(_hr_live("a.mock_acc", 3)) or 3, flt(_hr_live("a.speed", 150)) or 150
+	travel, api = {}, _api()
+	seq = defaultdict(list)
+	for r in rows:
+		if r["lat"] and r["lon"] and r["source"] != "HR Manual":
+			seq[r["employee"]].append(r)
+	for _emp, lst in seq.items():
+		lst = sorted(lst, key=lambda x: (x["date"], x["t"], x["sec"]))
+		for a, b in zip(lst, lst[1:]):
+			try:
+				km = api._haversine_m(a["lat"], a["lon"], b["lat"], b["lon"]) / 1000.0
+			except Exception:
+				continue
+			mins = (getdate(b["date"]) - getdate(a["date"])).days * 1440 + (b["t"] - a["t"]) + (b["sec"] - a["sec"]) / 60.0
+			if km > 5 and km / max(mins / 60.0, 1 / 60.0) > speed:
+				travel[b["id"]] = {"k": "TRAVEL", "km": round(km, 1), "min": int(round(mins)), "sev": 3}
 	for r in rows:
 		f = flags[r["id"]]
 		if r["source"] == "HR Manual":
@@ -635,6 +657,10 @@ def _compute_flags(rows):
 			f.append({"k": "FLAT", "sev": 2})
 		if r["id"] in centre:
 			f.append({"k": "CENTRE", "sev": 2})
+		if r["lat"] and r["lon"] and r["source"] == "Mobile" and len(pt_days.get((r["employee"], round(r["lat"], 7), round(r["lon"], 7)), ())) > 1:
+			f.append({"k": "MOCK", "sev": 3} if (r["acc"] is not None and r["acc"] <= mock_acc) else {"k": "SAMEPT", "sev": 2})
+		if r["id"] in travel:
+			f.append(travel[r["id"]])
 	return flags
 
 
@@ -864,7 +890,7 @@ def save_settings(retention_days=None):
 
 # ----------------------------------------------------------------------------- filters + export
 FLAG_TEXT = {"SHARED": "Shared device", "NEWDEV": "New device", "DRIFT": "Clock drift", "FLAT": "Flat face score",
-             "CENTRE": "GPS at centre", "MANUAL": "HR manual"}
+             "CENTRE": "GPS at centre", "MANUAL": "HR manual", "MOCK": "Mock GPS", "SAMEPT": "Same GPS point", "TRAVEL": "Too fast travel"}
 
 
 def _apply_filters(rows, f):
@@ -897,6 +923,8 @@ def _apply_filters(rows, f):
 			continue
 		if kpi == "drift" and not any(x["k"] == "DRIFT" for x in r["flags"]):
 			continue
+		if f.get("flag") and f["flag"] != "all" and not any(x["k"] == f["flag"] for x in r["flags"]):
+			continue
 		out.append(r)
 	return out
 
@@ -906,6 +934,8 @@ def _flag_label(x):
 		return "Shared device (%s employees)" % x.get("n")
 	if x["k"] == "DRIFT":
 		return "Clock %+d min" % round(x["v"] / 60)
+	if x["k"] == "TRAVEL":
+		return "Too fast travel (%s km in %s min)" % (x.get("km"), x.get("min"))
 	return FLAG_TEXT.get(x["k"], x["k"])
 
 

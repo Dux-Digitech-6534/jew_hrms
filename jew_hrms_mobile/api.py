@@ -179,7 +179,7 @@ def _attendance_logger():
 # (latitude, longitude, GPS accuracy, nearest site, distance) and why.
 PUNCH_REJECT_STAGES = {"geofence_failed", "location_not_assigned", "face_template_missing", "face_verification_failed",
 	"face_image_missing", "liveness_failed", "attendance_sequence_blocked", "inactive_employee", "employee_resolution_failed",
-	"duplicate_checkin_blocked", "phone_time_mismatch"}
+	"duplicate_checkin_blocked", "phone_time_mismatch", "mock_gps_blocked"}
 # Mark In / Mark Out is refused when the phone clock differs from the server clock by more than this many seconds
 # (phone date / time set by hand to hide coming late or leaving early).
 PHONE_TIME_MAX_DIFF_SECONDS = 300
@@ -493,6 +493,28 @@ def _today_checkins(employee):
 		order_by="time asc",
 		ignore_permissions=True,
 	)
+
+
+def _mock_gps_reason(employee, latitude, longitude, accuracy):
+	"""Fake-location apps send the SAME exact point (7 decimals) day after day with a tiny accuracy (often exactly 1 m).
+	Real GPS never lands on the identical point on two different days. Returns a short reason, or None.
+	HR Rules Center: "mark.mock_gps" (Block / Flag only) and "a.mock_acc" (accuracy limit, metres)."""
+	try:
+		if str(_hr_rule("mark.mock_gps", "Block", employee) or "Block") != "Block":
+			return None
+		lat, lng = flt(latitude), flt(longitude)
+		if not lat or not lng or accuracy in (None, ""):
+			return None
+		if flt(accuracy) > flt(_hr_rule("a.mock_acc", 3, employee) or 3):
+			return None
+		hit = frappe.db.sql(
+			"""select time from `tabEmployee Checkin` where employee = %s and time >= %s and time < %s
+			and abs(latitude - %s) < 0.00000006 and abs(longitude - %s) < 0.00000006 order by time desc limit 1""",
+			(employee, add_days(today(), -60), today(), lat, lng))
+		return "same exact point as on {0}".format(get_datetime(hit[0][0]).strftime("%d-%m-%Y")) if hit else None
+	except Exception:
+		frappe.log_error(title="JEW HRMS mock GPS check failed", message=traceback.format_exc())
+		return None
 
 
 def _checkin_datetime(timestamp=None):
@@ -1579,10 +1601,19 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 
 		checkin_time = _checkin_datetime(timestamp)
 		_clock_diff = int((checkin_time - now_datetime()).total_seconds())
-		if abs(_clock_diff) > PHONE_TIME_MAX_DIFF_SECONDS:
+		# HR Rules Center "mark.phone_time_max" (minutes, 0 = off) and "mark.server_time" (punch time = server clock).
+		_max_diff = cint(_hr_rule("mark.phone_time_max", PHONE_TIME_MAX_DIFF_SECONDS // 60, employee.name)) * 60
+		if _max_diff > 0 and abs(_clock_diff) > _max_diff:
 			context.update({"phone_time": str(checkin_time), "clock_diff_seconds": _clock_diff})
 			_log_attendance_debug("phone_time_mismatch", context)
 			return _fail("Your phone date / time is wrong by {0} minutes. Turn ON 'Automatic date & time' in phone Settings, then mark attendance again.".format(round(abs(_clock_diff) / 60.0)), "phone_time_mismatch")
+		if cint(_hr_rule("mark.server_time", 1, employee.name)):
+			checkin_time = now_datetime()   # the phone's own time stays in Punch audit (client_time / clock drift)
+		_mock = _mock_gps_reason(employee.name, latitude, longitude, accuracy)
+		if _mock:
+			context.update({"mock_gps": _mock})
+			_log_attendance_debug("mock_gps_blocked", context)
+			return _fail("Fake / mock GPS location found ({0}). Turn OFF any fake-location app and 'Mock location app' in phone Developer options, keep Location ON, then mark attendance again.".format(_mock), "mock_gps_detected")
 		_rule_block = _rules_fire("Punch " + log_type, employee.name, lambda: _re().punch_context(
 			employee.name, log_type, checkin_time, face_result.get("distance"), nearest.get("distance_meter"), timestamp))
 		if _rule_block:

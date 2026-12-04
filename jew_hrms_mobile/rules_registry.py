@@ -57,6 +57,9 @@ r("mark.radius", "mark", "Location", "Default geofence radius (m)", "Used when t
 r("mark.location_optional", "mark", "Location", "Location not required", "Punch allowed without being inside an attendance location (14 employees today, Employee checkbox)", "check", 0, source="Employee.jew_location_optional")
 r("mark.manual_window", "mark", "Manual changes and regularization", "Manual change window", "Which months can be changed", "select", "Current + previous month", source="api.py:2258-2389", options=["Current month only", "Current + previous month", "Until salary slip"])
 r("mark.always_present", "mark", "Manual changes and regularization", "Regularization = always Present", "Half Day / late / early decisions also become Present", "check", 1, legacy="conf:jew_regularization_always_present", source="site_config jew_regularization_always_present")
+r("mark.server_time", "mark", "Punch time and GPS", "Punch time = server time", "On = the punch is saved with the server's clock; the phone's clock is kept only in Punch audit", "check", 1, source="api.py mark_attendance", levels="")
+r("mark.phone_time_max", "mark", "Punch time and GPS", "Block punch when phone time is off by (minutes)", "Phone date / time this far from the server = punch refused with a warning (0 = do not block)", "int", 5, source="api.py PHONE_TIME_MAX_DIFF_SECONDS", levels="")
+r("mark.mock_gps", "mark", "Punch time and GPS", "Fake (mock) GPS", "Block = refuse a punch whose GPS is the exact same point as on another day with a tiny accuracy (fake-location apps). Flag only = shown in Punch audit", "select", "Block", source="api.py _mock_gps_reason", options=["Block", "Flag only"])
 r("mark.od_office", "mark", "Manual changes and regularization", "Half-day OD + office minimum hours", "This many office hours = Present", "float", 2, source="api.py:749")
 
 # ---------------- Sunday / holidays ----------------
@@ -118,7 +121,9 @@ r("a.tol", "audit", "Face and liveness", "Face match tolerance", "Lower = strict
 r("a.passive", "audit", "Face and liveness", "Passive liveness score minimum", "Below this = not live", "float", 1.0, legacy="conf:jew_hrms_liveness_passive_min", source="site_config jew_hrms_liveness_passive_min", levels="")
 r("a.live_heads", "audit", "Face and liveness", "Live face check reviewers (Dept Head side)", "", "json", "[]", legacy="conf:jew_hrms_live_check_heads", source="site_config jew_hrms_live_check_heads", levels="")
 r("a.live_hr", "audit", "Face and liveness", "Live face check reviewers (HR side)", "", "json", "[]", legacy="conf:jew_hrms_live_check_hr", source="site_config jew_hrms_live_check_hr", levels="")
-r("audit.live_check", "audit", "Face and liveness", "Live face check on every punch", "Extra live check (5 employees today, Employee checkbox)", "check", 0, source="Employee.custom_live_face_check")
+r("audit.live_check", "audit", "Face and liveness", "Live face check (blink) for everyone", "On = every employee does the live face scan (blink) on Mark In / Mark Out. Off = only employees ticked in Punch audit > Live check", "check", 0, source="liveness_service.rule_on · Employee.custom_live_face_check")
+r("a.mock_acc", "audit", "Flags", "Mock GPS accuracy limit (m)", "A GPS point repeated exactly on another day with accuracy at or below this is fake GPS (blocked / flagged)", "float", 3, source="api.py _mock_gps_reason · punch_audit.py", levels="")
+r("a.speed", "audit", "Flags", "Too-fast travel (km/h)", "Two punches of one employee more than 5 km apart, faster than this speed, are flagged", "int", 150, source="punch_audit.py _compute_flags", levels="")
 r("a.drift", "audit", "Flags", "Phone clock difference (warning / serious)", "Difference between phone and server time", "text", "120 s / 600 s", source="punch_audit.py:43-44", levels="")
 r("a.centre", "audit", "Flags", "Too close to centre (m)", "Median of the last 6 punches", "float", 3, source="punch_audit.py:46", levels="")
 r("a.newdev", "audit", "Flags", "New device look-back (days)", "Compared with the most used device over this many days", "int", 60, source="punch_audit.py:49", levels="")
@@ -167,4 +172,6 @@ WIRED = {
 	# round 4 – worker attendance (face_attendance) and advance salary (dux_advance_salary)
 	"w.day", "w.otmin", "w.otdiv", "w.mdiv", "w.hd", "w.early", "w.gap", "w.add", "w.appr", "w.hr_appr", "w.report_to",
 	"adv.max", "adv.inst",
+	# round 5 – punch security
+	"mark.server_time", "mark.phone_time_max", "mark.mock_gps", "audit.live_check", "a.mock_acc", "a.speed",
 }

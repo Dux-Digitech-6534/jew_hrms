@@ -92,7 +92,16 @@ def employee_flag(employee):
 def active_for(employee):
 	"""ACTIVE live scan for this employee's Mark In / Mark Out: the whole site is on "active", or this employee's
 	own switch is on. Face REGISTRATION keeps using the site-wide active_enabled() only."""
-	return active_enabled() or employee_flag(employee)
+	return active_enabled() or employee_flag(employee) or rule_on(employee)
+
+
+def rule_on(employee=None):
+	"""HR Rules Center "audit.live_check" = on -> every employee does the live scan (blink) on Mark In / Mark Out."""
+	try:
+		from jew_hrms_mobile import rules
+		return str(rules.live("audit.live_check", 0, employee=employee)) in ("1", "True")
+	except Exception:
+		return False
 
 
 def _threshold():
