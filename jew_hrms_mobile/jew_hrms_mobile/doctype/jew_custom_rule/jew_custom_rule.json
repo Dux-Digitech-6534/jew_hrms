@@ -1,0 +1,168 @@
+{
+ "actions": [],
+ "creation": "2026-12-03 15:00:00.000000",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "rule_name",
+  "trigger",
+  "head",
+  "mode",
+  "match",
+  "column_break_1",
+  "company",
+  "project",
+  "employee",
+  "from_date",
+  "to_date",
+  "section_break_1",
+  "conditions",
+  "section_break_2",
+  "actions",
+  "description"
+ ],
+ "fields": [
+  {
+   "fieldname": "rule_name",
+   "fieldtype": "Data",
+   "label": "Rule Name",
+   "reqd": 1,
+   "in_list_view": 1,
+   "unique": 1
+  },
+  {
+   "fieldname": "trigger",
+   "fieldtype": "Select",
+   "label": "When (trigger)",
+   "options": "Punch IN\nPunch OUT\nDaily attendance (nightly job)\nLeave applied\nLate / early request\nOn Duty request\nRegularization request\nFace registration\nRequest still pending (reminder job)\nMonth end (payroll)\nAny request",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1
+  },
+  {
+   "fieldname": "head",
+   "fieldtype": "Data",
+   "label": "Section",
+   "in_standard_filter": 1,
+   "description": "HR Rules Center section (rules_registry HEADS id, e.g. late, leave, payroll). Blank = Custom rules only."
+  },
+  {
+   "fieldname": "mode",
+   "fieldtype": "Select",
+   "label": "Mode",
+   "options": "Active\nShadow\nOff",
+   "default": "Shadow",
+   "reqd": 1,
+   "in_list_view": 1,
+   "in_standard_filter": 1,
+   "description": "Active = actions run (only Block, Notify and Notify email for now). Shadow = evaluated and logged only. Off = ignored."
+  },
+  {
+   "fieldname": "match",
+   "fieldtype": "Select",
+   "label": "Conditions must",
+   "options": "All\nAny",
+   "default": "All",
+   "reqd": 1
+  },
+  {
+   "fieldname": "column_break_1",
+   "fieldtype": "Column Break",
+   "label": ""
+  },
+  {
+   "fieldname": "company",
+   "fieldtype": "Link",
+   "label": "Company",
+   "options": "Company"
+  },
+  {
+   "fieldname": "project",
+   "fieldtype": "Link",
+   "label": "Project",
+   "options": "Project"
+  },
+  {
+   "fieldname": "employee",
+   "fieldtype": "Link",
+   "label": "Employee",
+   "options": "Employee"
+  },
+  {
+   "fieldname": "from_date",
+   "fieldtype": "Date",
+   "label": "Effective From",
+   "default": "Today"
+  },
+  {
+   "fieldname": "to_date",
+   "fieldtype": "Date",
+   "label": "Effective To"
+  },
+  {
+   "fieldname": "section_break_1",
+   "fieldtype": "Section Break",
+   "label": "If"
+  },
+  {
+   "fieldname": "conditions",
+   "fieldtype": "Table",
+   "label": "Conditions",
+   "options": "JEW Custom Rule Condition"
+  },
+  {
+   "fieldname": "section_break_2",
+   "fieldtype": "Section Break",
+   "label": "Then"
+  },
+  {
+   "fieldname": "actions",
+   "fieldtype": "Table",
+   "label": "Actions",
+   "options": "JEW Custom Rule Action",
+   "reqd": 1
+  },
+  {
+   "fieldname": "description",
+   "fieldtype": "Small Text",
+   "label": "Description"
+  }
+ ],
+ "links": [],
+ "modified": "2026-12-03 20:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "JEW HRMS Mobile",
+ "name": "JEW Custom Rule",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "delete": 1,
+   "read": 1,
+   "write": 1,
+   "report": 1,
+   "role": "System Manager"
+  },
+  {
+   "create": 1,
+   "delete": 1,
+   "read": 1,
+   "write": 1,
+   "report": 1,
+   "role": "JEW HRMS Rules Admin"
+  },
+  {
+   "read": 1,
+   "report": 1,
+   "role": "JEW HRMS HR"
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": [],
+ "autoname": "hash",
+ "title_field": "rule_name",
+ "track_changes": 1,
+ "description": "Created in the HR Rules Center page (Custom rules). Conditions and actions come from fixed lists – no code is stored."
+}

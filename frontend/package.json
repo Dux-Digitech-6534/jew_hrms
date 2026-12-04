@@ -9,6 +9,7 @@
     "preview": "vite preview"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "1.2.3",
     "@vitejs/plugin-react": "^5.0.0",
     "frappe-react-sdk": "^1.9.1",
     "leaflet": "^1.9.4",

@@ -20,6 +20,7 @@ Switch: site_config jew_hrms_birthday_policy = "on" enables it for that site (de
 Everything is best-effort: any error leaves leave balances and payroll exactly as they were.
 """
 import frappe
+from jew_hrms_mobile.rules import live as _hr_live
 from frappe.utils import add_days, add_months, flt, get_last_day, getdate, today
 
 CREDIT_DAYS = 0.5
@@ -32,11 +33,12 @@ TAG_DAYS_FIELD = "jew_birthday_credit_days"
 
 # ------------------------------------------------------------------ switches / small helpers
 def enabled():
-	return str(frappe.conf.get("jew_hrms_birthday_policy", "off")).strip().lower() == "on"
+	legacy_on = str(frappe.conf.get("jew_hrms_birthday_policy", "off")).strip().lower() == "on"
+	return bool(int(_hr_live("leave.bday_on", 1 if legacy_on else 0) or 0))
 
 
 def policy_start(override=None):
-	return getdate(override or frappe.conf.get("jew_hrms_birthday_policy_start") or DEFAULT_POLICY_START)
+	return getdate(override or _hr_live("leave.bday_from", frappe.conf.get("jew_hrms_birthday_policy_start") or DEFAULT_POLICY_START))
 
 
 def _birthday_in_year(dob, year):
@@ -100,13 +102,13 @@ def compute_events(first_day, window_last, last_att_day, holidays, att, leaves, 
 			items = per_day.get(d, [])
 			nonlwp = [i for i in items if i[0] in nonlwp_types]
 			if nonlwp:
-				events.append({"date": d, "kind": "leave", "amount": min(CREDIT_DAYS, sum(i[1] for i in nonlwp)), "leave": nonlwp[0][2]})
+				events.append({"date": d, "kind": "leave", "amount": min(flt(_hr_live("leave.bday", CREDIT_DAYS)), sum(i[1] for i in nonlwp)), "leave": nonlwp[0][2]})
 			elif d <= last_att_day:
 				paid_leave = min(1.0, sum(i[1] for i in items if i[0] in PAID_PAYROLL_LEAVE_TYPES))
 				present = {"Present": 1.0, "Half Day": 0.5}.get(att.get(d), 0.0)
 				loss = 1.0 - min(1.0, present + paid_leave)
 				if loss > 1e-9:
-					events.append({"date": d, "kind": "payroll", "amount": min(CREDIT_DAYS, loss), "leave": None})
+					events.append({"date": d, "kind": "payroll", "amount": min(flt(_hr_live("leave.bday", CREDIT_DAYS)), loss), "leave": None})
 		d = add_days(d, 1)
 	return events
 

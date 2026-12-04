@@ -1,0 +1,54 @@
+{
+ "actions": [],
+ "creation": "2026-12-03 10:00:00.000000",
+ "description": "Global values of the HR rules. Edit them in the HR Rules Center page (/desk/hr-rules-center) so every change gets a reason and a Change Log entry.",
+ "doctype": "DocType",
+ "engine": "InnoDB",
+ "field_order": [
+  "info",
+  "rule_values"
+ ],
+ "fields": [
+  {
+   "fieldname": "info",
+   "fieldtype": "HTML",
+   "label": "Info",
+   "options": "<p>Use the <a href=\"/desk/hr-rules-center\">HR Rules Center</a> page to change rules. Values here are the global defaults; overrides per Company, Project or Employee are in <b>JEW Rule Override</b>.</p>"
+  },
+  {
+   "fieldname": "rule_values",
+   "fieldtype": "Table",
+   "label": "Rule Values",
+   "options": "JEW HRMS Rule Value"
+  }
+ ],
+ "issingle": 1,
+ "links": [],
+ "modified": "2026-12-03 10:00:00.000000",
+ "modified_by": "Administrator",
+ "module": "JEW HRMS Mobile",
+ "name": "JEW HRMS Settings",
+ "owner": "Administrator",
+ "permissions": [
+  {
+   "create": 1,
+   "read": 1,
+   "role": "System Manager",
+   "write": 1
+  },
+  {
+   "create": 1,
+   "read": 1,
+   "role": "JEW HRMS Rules Admin",
+   "write": 1
+  },
+  {
+   "read": 1,
+   "role": "JEW HRMS HR"
+  }
+ ],
+ "row_format": "Dynamic",
+ "sort_field": "modified",
+ "sort_order": "DESC",
+ "states": []
+}

@@ -35,6 +35,16 @@ Site config (site_config.json of THAT site only), mode must be "active" (livenes
   jew_hrms_liveness_bind_tolerance  default 0.50       max face distance between first and last frontal frame
   jew_hrms_liveness_max_failures    default 6          failures before lock-out (0 = never lock)
   jew_hrms_liveness_lockout_seconds default 600
+  jew_hrms_liveness_require_blink   default 0          1 = every challenge is ONE head turn + ONE blink (random order)
+  jew_hrms_liveness_blink_only      default 0          1 = the challenge is ONE blink only, no head turn (wins over the above)
+  jew_hrms_liveness_guided          default 1          1 = the app guides the scan live with MediaPipe Face Landmarker
+  jew_hrms_liveness_blink_yaw_tol   default 0.07       a blink counts only on near-frontal frames (turns bend the eye points)
+  jew_hrms_liveness_blink_max_frames default 7         eyes closed for at most this many frames in a row (a real blink is short)
+
+GUIDED scan (MediaPipe in the app): the app watches the face live and films each step only when it sees it (blink /
+turn), and tags every frame with its step: frames = [{"f": <jpeg base64>, "p": <phase>}], phase 0 = look straight,
+1..n = the n steps in order, n+1 = look straight again. The server still decides everything itself from the pictures:
+each step is searched only inside its own frames. Plain base64 strings (older app) still work as before.
 """
 import base64
 import random
@@ -67,6 +77,7 @@ MESSAGES = {
 	"face_changed": "The face changed during the scan. Please try again.",
 	"not_live": "This looks like a photo or a screen, not a live face. Please use your real face in good light and try again.",
 	"step_failed": "Live check failed. Please follow the on-screen instruction (turn your head slowly / blink) and try again.",
+	"blink_not_seen": "Your blink was not seen clearly. Look straight at the camera, blink once normally, and try again.",
 }
 
 
@@ -126,16 +137,28 @@ def _clear_failures(employee, scope="att"):
 def new_challenge(employee, scope="att"):
 	count = max(1, min(3, _num("jew_hrms_liveness_steps", 2, int)))
 	rng = random.SystemRandom()
-	steps = rng.sample(STEP_TYPES, count)
-	if not any(s in TURN_TYPES for s in steps):
-		# a lone blink could in theory be faked by landmark noise on a still picture - always include a turn
-		steps[rng.randrange(len(steps))] = rng.choice(TURN_TYPES)
+	if _num("jew_hrms_liveness_blink_only", 0, int):
+		# blink only, no head turn (HR's choice). A still photo cannot pass the strict blink rule below (both eyes, short,
+		# open -> closed -> open on a frontal face) and the MiniFASNet photo / screen score still runs on the chosen frame.
+		steps = ["blink"]
+	elif _num("jew_hrms_liveness_require_blink", 0, int):
+		# one blink + one head turn (a lone blink can be faked by a video of the person blinking), random order / side;
+		# a third step (steps = 3) is the other side's turn
+		turns = list(TURN_TYPES)
+		rng.shuffle(turns)
+		steps = ["blink", turns[0]] + ([turns[1]] if count >= 3 else [])
+		rng.shuffle(steps)
+	else:
+		steps = rng.sample(STEP_TYPES, count)
+		if not any(s in TURN_TYPES for s in steps):
+			# a lone blink could in theory be faked by landmark noise on a still picture - always include a turn
+			steps[rng.randrange(len(steps))] = rng.choice(TURN_TYPES)
 	token = frappe.generate_hash(length=32)
 	ttl = _ttl_for(scope)
 	frappe.cache.set_value(
 		_challenge_key(token), {"employee": employee, "steps": steps, "at": time.time(), "scope": scope}, expires_in_sec=ttl
 	)
-	return {"token": token, "steps": steps, "ttl": ttl}
+	return {"token": token, "steps": steps, "ttl": ttl, "guided": bool(_num("jew_hrms_liveness_guided", 1, int))}
 
 
 def _consume(token, employee, scope="att"):
@@ -224,10 +247,13 @@ def _frame_metrics(rgb, prev_nbox=None, force_full=True):
 
 	top, right, bottom, left = locations[0]
 	height_px, width_px = rgb.shape[:2]
+	ear_l, ear_r = ear(lm["left_eye"]), ear(lm["right_eye"])
 	return {
 		"faces": 1,
 		"yaw": (nose_x - jaw_left) / width,
-		"ear": (ear(lm["left_eye"]) + ear(lm["right_eye"])) / 2.0,
+		"ear": (ear_l + ear_r) / 2.0,
+		"ear_l": ear_l,
+		"ear_r": ear_r,
 		"size": (right - left) / float(width_px),
 		"box": locations[0],
 		"full": full,
@@ -235,30 +261,82 @@ def _frame_metrics(rgb, prev_nbox=None, force_full=True):
 	}
 
 
-def evaluate_steps(metrics, steps, yaw_delta=0.10, mirror=False, blink_drop=0.75, blink_recover=0.88, hold=1, min_valid_ratio=0.0):
+def _find_blink(cands, ear_b, ear_bl, ear_br, yaw_b, drop, recover, yaw_tol, max_closed, start_open=False):
+	"""cands = [(index, metrics)] in time order. A blink = on NEAR-FRONTAL frames only (a head turn bends the eye points and
+	looks like a blink), the eyes are open, then BOTH eyes close (each below its own open-eye level), for at most
+	`max_closed` frames in a row (a real blink is short - a photo with eyes shut or a long squint is not), then open again
+	within the next 3 frames. Returns the index of the first closed frame, or None.
+	start_open (guided app): the frames just BEFORE this step (phase 0, filmed only with open eyes) count as the open eyes
+	before the blink - the phone keeps a short ring of frames, so a blink right at its start had no open frame in front."""
+	front = [(i, m) for i, m in cands if abs(m["yaw"] - yaw_b) <= yaw_tol]
+
+	def closed(m):
+		return (m["ear"] < drop * ear_b and m.get("ear_l", m["ear"]) < (drop + 0.05) * ear_bl
+		        and m.get("ear_r", m["ear"]) < (drop + 0.05) * ear_br)
+
+	def opened(m):
+		return m["ear"] >= recover * ear_b
+
+	k, seen_open, n = 0, bool(start_open), len(front)
+	while k < n:
+		i, m = front[k]
+		if opened(m):
+			seen_open = True
+			k += 1
+			continue
+		if closed(m):
+			run = 1
+			while k + run < n and closed(front[k + run][1]):
+				run += 1
+			if seen_open and run <= max_closed and any(opened(front[j][1]) for j in range(k + run, min(n, k + run + 3))):
+				return i
+			seen_open = False   # a long closed stretch needs fresh open eyes before the next try
+			k += run
+			continue
+		k += 1
+	return None
+
+
+def evaluate_steps(metrics, steps, yaw_delta=0.10, mirror=False, blink_drop=0.75, blink_recover=0.88, hold=1, min_valid_ratio=0.0,
+                   phases=None, blink_yaw_tol=0.07, blink_max_frames=7):
 	"""Pure function (unit-testable): did this per-frame metric series perform `steps` in order?
+	phases (guided app): one phase number per frame - 0 = look straight, 1..n = step n, n+1 = look straight again; each step
+	is then searched only in its own frames. Without phases every step is searched in the frames after the previous one.
 	Returns (ok, reason, info). info carries the indices the caller needs for frame selection."""
 	if len(metrics) < MIN_FRAMES:
 		return False, "too_few_frames", {}
+	if phases is not None and len(phases) != len(metrics):
+		phases = None
 	valid = [(i, m) for i, m in enumerate(metrics) if m and m.get("faces") == 1 and "yaw" in m]
 	if sum(1 for m in metrics if m and m.get("faces", 0) > 1) >= 2:
 		return False, "multiple_faces", {}
 	if len(valid) < max(MIN_FRAMES * 0.8, max(0.6, min_valid_ratio) * len(metrics)):
 		return False, "face_not_steady", {}
-	baseline = valid[:4]
+	baseline = ([(i, m) for i, m in valid if phases[i] == 0][-6:] if phases else []) or valid[:4]
 	yaw_b = statistics.median(m["yaw"] for _, m in baseline)
 	if abs(yaw_b - 0.5) > 0.16:
 		return False, "not_facing_camera", {}
 	# Eye baseline = the typical OPEN-eye value over the whole scan (frames where the head is near straight).
 	# The first few frames are noisy while the person settles in, and a blink is only a handful of outliers,
 	# so the median of the whole series is far steadier than the first four frames.
-	straight = [m["ear"] for _, m in valid if abs(m["yaw"] - yaw_b) <= 0.08] or [m["ear"] for _, m in baseline]
-	ear_b = statistics.median(straight)
+	straight_m = [m for _, m in valid if abs(m["yaw"] - yaw_b) <= 0.08] or [m for _, m in baseline]
+	ear_b = statistics.median(m["ear"] for m in straight_m)
+	ear_bl = statistics.median(m.get("ear_l", m["ear"]) for m in straight_m)
+	ear_br = statistics.median(m.get("ear_r", m["ear"]) for m in straight_m)
 	if ear_b < 0.12:
 		return False, "eyes_not_visible", {}
 	pos = baseline[-1][0]
-	for step in steps:
-		later = [(i, m) for i, m in valid if i > pos]
+	blink_phase, blink_low = None, None
+	for k, step in enumerate(steps, 1):
+		later = [(i, m) for i, m in valid if phases[i] == k] if phases else [(i, m) for i, m in valid if i > pos]
+		if step == "blink":
+			low = _find_blink(later, ear_b, ear_bl, ear_br, yaw_b, blink_drop, blink_recover, blink_yaw_tol, max(1, int(blink_max_frames)),
+			                  start_open=bool(phases) and k == 1)
+			if low is None:
+				return False, "blink_not_seen", {"step": step}
+			pos = max(pos, low)
+			blink_phase, blink_low = k, low
+			continue
 		if step in ("turn_left", "turn_right"):
 			# raw (un-mirrored) frame: the user's LEFT is the image's right, so a left turn raises the ratio
 			want = 1.0 if step == "turn_left" else -1.0
@@ -270,29 +348,29 @@ def evaluate_steps(metrics, steps, yaw_delta=0.10, mirror=False, blink_drop=0.75
 				mj = vmap.get(j)
 				return mj is not None and (mj["yaw"] - yaw_b) * want >= yaw_delta
 
-			hit = next((i for i, m in later if _turned(i) and all(_turned(i + k) for k in range(1, max(1, int(hold))))), None)
+			hit = next((i for i, m in later if _turned(i) and all(_turned(i + d) for d in range(1, max(1, int(hold))))), None)
 			if hit is None:
 				return False, "step_failed", {"step": step}
 			pos = hit
-		elif step == "blink":
-			low = next((i for i, m in later if m["ear"] < blink_drop * ear_b), None)
-			if low is None:
-				return False, "step_failed", {"step": step}
-			recovered = next((i for i, m in valid if i > low and m["ear"] >= blink_recover * ear_b), None)
-			if recovered is None:
-				return False, "step_failed", {"step": step}
-			pos = recovered
 		else:
 			return False, "step_failed", {"step": step}
 	# the person must be facing the camera again at the end (needed for the face-swap check): in the last
 	# quarter of the scan, after the final step, and clearly NOT still turned (a turned head is 0.10+ away)
-	tail_from = len(metrics) - max(4, int(len(metrics) * 0.25))
 	back_tol = max(0.05, yaw_delta * 0.6)
-	finals = [
-		(i, m) for i, m in valid
-		if i >= max(tail_from, pos) and (abs(m["yaw"] - 0.5) <= 0.10 or abs(m["yaw"] - yaw_b) <= back_tol)
-		and abs(m["yaw"] - yaw_b) < yaw_delta
-	]
+
+	def _frontal_again(m):
+		return (abs(m["yaw"] - 0.5) <= 0.10 or abs(m["yaw"] - yaw_b) <= back_tol) and abs(m["yaw"] - yaw_b) < yaw_delta
+
+	if phases:
+		finals = [(i, m) for i, m in valid if phases[i] == len(steps) + 1 and _frontal_again(m)]
+		if not finals and blink_phase == len(steps):
+			# the last step was a blink: a blink is only accepted on near-frontal frames, so the open-eyed frontal frames
+			# right AFTER it (same phase) are an equally good late frame for the face-swap check below
+			finals = [(i, m) for i, m in valid if i > blink_low and phases[i] == blink_phase and _frontal_again(m)
+			          and abs(m["yaw"] - yaw_b) <= blink_yaw_tol and m["ear"] >= blink_recover * ear_b]
+	else:
+		tail_from = len(metrics) - max(4, int(len(metrics) * 0.25))
+		finals = [(i, m) for i, m in valid if i >= max(tail_from, pos) and _frontal_again(m)]
 	if not finals:
 		return False, "no_final_frontal", {}
 	first_idx = min(baseline, key=lambda im: abs(im[1]["yaw"] - 0.5))[0]
@@ -338,6 +416,16 @@ def verify_active(employee, token, frames_json, scope="att"):
 			_record_failure(employee, scope)
 			base._log().info("site=%s emp=%s ACTIVE scope=%s steps=%s FAIL=bad_frame_count n=%s", site, employee, scope, steps, len(frames) if isinstance(frames, list) else "?")
 			return _result(False, "too_few_frames")
+		# guided app: [{"f": jpeg, "p": phase}] - older app: plain jpeg strings
+		phases = None
+		if all(isinstance(x, dict) for x in frames):
+			try:
+				phases = [int(x.get("p")) for x in frames]
+				if any(p < 0 or p > len(steps) + 1 for p in phases):
+					phases = None
+			except Exception:
+				phases = None
+			frames = [x.get("f") for x in frames]
 		# one frame at a time - only the metrics are kept, never the decoded pictures
 		metrics, previous = [], None
 		for n, frame in enumerate(frames):
@@ -357,6 +445,9 @@ def verify_active(employee, token, frames_json, scope="att"):
 			blink_drop=_num("jew_hrms_liveness_blink_drop", 0.75),
 			hold=_num("jew_hrms_liveness_turn_hold", 1, int),
 			min_valid_ratio=_num("jew_hrms_liveness_min_valid_ratio", 0.0),
+			phases=phases,
+			blink_yaw_tol=_num("jew_hrms_liveness_blink_yaw_tol", 0.07),
+			blink_max_frames=_num("jew_hrms_liveness_blink_max_frames", 7, int),
 		)
 		enc_first, passive = None, None
 		full_checks = sum(1 for m in metrics if m and m.get("full"))
@@ -381,11 +472,12 @@ def verify_active(employee, token, frames_json, scope="att"):
 				if pmin is not None and passive and passive.get("score") is not None and passive["score"] < float(pmin):
 					ok, reason = False, "not_live"
 		base._log().info(
-			"site=%s emp=%s ACTIVE scope=%s steps=%s ok=%s reason=%s frames=%s valid=%s bind=%s passive=%s ms=%.0f t_frames=%.0f t_enc_passive=%.0f full_detects=%s yaw=%s ear=%s",
+			"site=%s emp=%s ACTIVE scope=%s steps=%s ok=%s reason=%s frames=%s valid=%s bind=%s passive=%s ms=%.0f t_frames=%.0f t_enc_passive=%.0f full_detects=%s guided=%s phases=%s yaw=%s ear=%s ear_l=%s ear_r=%s",
 			site, employee, scope, steps, ok, reason, len(metrics), sum(1 for m in metrics if m and "yaw" in m),
 			("%.3f" % info["bind_dist"]) if "bind_dist" in info else "-", (passive or {}).get("score", "-"),
 			(time.perf_counter() - started) * 1000.0, t_frames, (time.perf_counter() - started) * 1000.0 - t_frames,
-			full_checks, _trace(metrics, "yaw"), _trace(metrics, "ear"),
+			full_checks, bool(phases), "".join(str(p) for p in phases) if phases else "-",
+			_trace(metrics, "yaw"), _trace(metrics, "ear"), _trace(metrics, "ear_l"), _trace(metrics, "ear_r"),
 		)
 		if not ok:
 			_record_failure(employee, scope)

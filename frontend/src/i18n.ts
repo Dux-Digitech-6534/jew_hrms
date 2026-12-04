@@ -41,6 +41,7 @@ const PATTERNS: Pat[] = [
   { re: /^(\d+(?:\.\d+)?) hrs?$/, hi: (m) => `${m[1]} घंटे`, hing: (m) => `${m[1]} ghante` },
   { re: /^(\d+) min(?:s|utes)?$/, hi: (m) => `${m[1]} मिनट`, hing: (m) => `${m[1]} min` },
   { re: /^(\d+) m radius$/, hi: (m) => `${m[1]} मीटर दायरा`, hing: (m) => `${m[1]} m radius` },
+  { re: /^Location not assigned\. Please contact your Dept Head \((.+)\)\.$/, hi: (m) => `लोकेशन असाइन नहीं है। कृपया अपने डिपार्टमेंट हेड (${m[1]}) से संपर्क करें।`, hing: (m) => `Location assign nahi hai. Please apne Dept Head (${m[1]}) se contact karein.` },
   { re: /^(\d+) pending$/i, hi: (m) => `${m[1]} लंबित`, hing: (m) => `${m[1]} pending` },
   { re: /^(\d+) On Duty$/, hi: (m) => `${m[1]} ऑन ड्यूटी`, hing: (m) => `${m[1]} On Duty` },
 ];

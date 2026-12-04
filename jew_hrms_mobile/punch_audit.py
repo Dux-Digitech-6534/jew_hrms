@@ -26,6 +26,7 @@ import statistics
 from collections import Counter, defaultdict
 
 import frappe
+from jew_hrms_mobile.rules import live as _hr_live
 from frappe import _
 from frappe.desk.utils import provide_binary_file
 from frappe.utils import add_days, cint, flt, get_datetime, get_url, getdate, now_datetime, today
@@ -33,7 +34,8 @@ from frappe.utils.file_manager import save_file
 from frappe.utils.xlsxutils import make_xlsx
 
 DOCTYPE = "JEW Punch Audit"
-AUDIT_ROLES = {"System Manager", "JEW HRMS Admin", "JEW HRMS HR", "JEW HRMS Owner"}
+FULL_VIEW_ROLE = "JEW HRMS Punch Audit Full"   # sees every employee + all filters on the page, WITHOUT any other HR / Admin right
+AUDIT_ROLES = {"System Manager", "JEW HRMS Admin", "JEW HRMS HR", "JEW HRMS Owner", FULL_VIEW_ROLE}
 # A user who holds this role sees ONLY their own team on the page (everyone whose Dept Head Email is theirs, plus the teams of
 # those people in turn, e.g. Bharat -> Pawan -> Pawan's employees), whatever other roles they have. Users without it see everyone.
 TEAM_ONLY_ROLE = "JEW HRMS Punch Audit Team Only"
@@ -51,6 +53,7 @@ MAX_RANGE_DAYS = 92
 PHOTO_MAX_SIDE = 640           # longer side of the stored photo; a details strip is added below it
 PHOTO_QUALITY = 80
 RETENTION_KEY = "jew_punch_audit_retention_days"
+PROJECT_LOCK_KEY = "jew_punch_audit_user_projects"   # site_config: {"user@email": ["PROJ-0003", ...]} -> that user sees only these projects
 DEFAULT_RETENTION_DAYS = 90
 RETENTION_CHOICES = (30, 60, 90, 180, 365)
 MOBILE_DEVICE_ID = "JEW HRMS Mobile"
@@ -99,7 +102,7 @@ def _team_ids(user):
 	company / preferred email."""
 	emails = _user_emails(user)
 	seen, level = set(), emails
-	for _depth in range(4):
+	for _depth in range(max(cint(_hr_live("a.depth", 4)), 1)):
 		if not level:
 			break
 		new = [r[0] for r in frappe.db.sql("select name from `tabEmployee` where lower(ifnull(custom_dept_head_email, '')) in %s", [tuple(level)]) if r[0] not in seen]
@@ -128,8 +131,27 @@ def _scope():
 		return cached[1]
 	roles = set(frappe.get_roles(user))
 	sc = _team_ids(user) if (TEAM_ONLY_ROLE in roles or not (roles & AUDIT_ROLES)) else None
+	lock = _project_lock(user)
+	if lock is not None:
+		allowed = set(frappe.get_all("Employee", filters={"custom_project": ["in", sorted(lock)]}, pluck="name")) if lock else set()
+		sc = allowed if sc is None else set(sc) & allowed
 	frappe.local.jew_punch_audit_scope = (user, sc)
 	return sc
+
+
+def _project_lock(user):
+	"""Project ids (Employee.custom_project) this user is locked to on the page, or None = no lock.
+	site_config PROJECT_LOCK_KEY = {"user@email": ["PROJ-0003", ...]}. A locked user only ever sees employees of those
+	projects, even if someone from another project later gets them as Dept Head (applied on top of the team / everyone scope)."""
+	conf = _hr_live("appr.hod_projects", frappe.conf.get(PROJECT_LOCK_KEY))
+	if not conf or not isinstance(conf, dict) or not frappe.db.has_column("Employee", "custom_project"):
+		return None
+	emails, projs, found = _user_emails(user), set(), False
+	for key, val in conf.items():
+		if str(key).strip().lower() in emails:
+			found = True
+			projs.update(str(p).strip() for p in (val if isinstance(val, (list, tuple)) else [val]) if p)
+	return projs if found else None
 
 
 def _viewer():
@@ -321,7 +343,7 @@ def _stamp_info(employee, log_type, checkin, near, accuracy):
 			"name": employee.employee_name or employee.name,
 			"tag": log_type,
 			"l2": "  ·  ".join(x for x in (employee.name, dept, str(employee.get("designation") or "").strip()) if x),
-			"l3": t.strftime("%a %d %b %Y  ·  %H:%M:%S"),
+			"l3": t.strftime("%a %d/%m/%Y  ·  %H:%M:%S"),
 			"l4": loc,
 			"l5": gps,
 		}
@@ -479,8 +501,9 @@ def _resolve_range(rng, from_date, to_date):
 		f, e = getdate(from_date), getdate(to_date)
 		if f > e:
 			f, e = e, f
-		if (e - f).days > MAX_RANGE_DAYS:
-			f = getdate(add_days(e, -MAX_RANGE_DAYS))
+		max_range = cint(_hr_live("a.range", MAX_RANGE_DAYS)) or MAX_RANGE_DAYS
+		if (e - f).days > max_range:
+			f = getdate(add_days(e, -max_range))
 		return f, e
 	return getdate(add_days(t, -6)), t    # "7d" / default
 
@@ -562,7 +585,7 @@ def _primary_devices():
 	rows = frappe.db.sql(
 		"""select employee, device_id, count(*) n from `tabJEW Punch Audit`
 		where device_id is not null and device_id <> '' and punch_time >= %s group by employee, device_id""",
-		add_days(today(), -PRIMARY_DEVICE_DAYS),
+		add_days(today(), -(cint(_hr_live("a.newdev", PRIMARY_DEVICE_DAYS)) or PRIMARY_DEVICE_DAYS)),
 		as_dict=True,
 	)
 	per = defaultdict(list)
@@ -594,7 +617,7 @@ def _compute_flags(rows):
 		if len(faces) == PATTERN_WINDOW and statistics.pstdev([r["face"] for r in faces]) < FLAT_SD:
 			flat.update(r["id"] for r in faces)
 		pts = [r for r in lst if r["source"] == "Mobile" and r["dist"] is not None][:PATTERN_WINDOW]
-		if len(pts) == PATTERN_WINDOW and statistics.median([r["dist"] for r in pts]) < CENTRE_METRES:
+		if len(pts) == PATTERN_WINDOW and statistics.median([r["dist"] for r in pts]) < flt(_hr_live("a.centre", CENTRE_METRES)):
 			centre.update(r["id"] for r in pts)
 	for r in rows:
 		f = flags[r["id"]]
@@ -717,6 +740,7 @@ def get_punch_audit(range=None, from_date=None, to_date=None):
 		"face_limit": _face_limit(),
 		"retention_days": _retention_days(),
 		"liveness_mode": live_mode,
+		"live_check": _live_check_rights() is not False,
 		"capture_since": str(get_datetime(since).date()) if since else None,
 		"emp_locs": emp_locs,
 		"locations": _location_options(emp_locs),
@@ -904,7 +928,8 @@ def export_punch_audit(range=None, from_date=None, to_date=None, filters=None):
 			r["drift"] if r["drift"] is not None else "", ", ".join(_flag_label(x) for x in r["flags"]), "Yes" if r["reviewed"] else "", r["note"],
 			(get_url() + "/api/method/jew_hrms_mobile.punch_audit.get_punch_photo?name=%s&kind=punch" % r["audit"]) if r["photo"] and r["audit"] else "",
 		])
-	xlsx = make_xlsx(data, "Punch audit", column_widths=[11, 9, 14, 24, 18, 7, 11, 22, 18, 11, 10, 11, 14, 20, 12, 18, 16, 11, 34, 9, 30, 60], header_index=0)
+	data, widths, _fz = _add_post_project(data, [11, 9, 14, 24, 18, 7, 11, 22, 18, 11, 10, 11, 14, 20, 12, 18, 16, 11, 34, 9, 30, 60])
+	xlsx = make_xlsx(data, "Punch audit", column_widths=widths, header_index=0)
 	provide_binary_file("Punch audit %s to %s" % (f, t), "xlsx", xlsx.getvalue())
 
 
@@ -1106,7 +1131,8 @@ def export_not_punched(range=None, from_date=None, to_date=None, filters=None):
 			r["ago"] if r["ago"] is not None else "", r["leave"] or "", r["od"] or "", r["marked"] or "", r["hol"] or "", r["absent"] or "",
 			"Accounted for (leave / duty / marked / holiday)" if r["covered"] else "No punch",
 		])
-	xlsx = make_xlsx(data, "Not punched", column_widths=[14, 26, 20, 22, 22, 10, 14, 12, 10, 12, 14, 12, 14, 36], header_index=0)
+	data, widths, _fz = _add_post_project(data, [14, 26, 20, 22, 22, 10, 14, 12, 10, 12, 14, 12, 14, 36])
+	xlsx = make_xlsx(data, "Not punched", column_widths=widths, header_index=0)
 	provide_binary_file("Not punched %s to %s" % (f, t), "xlsx", xlsx.getvalue())
 
 
@@ -1410,6 +1436,7 @@ def export_exceptions(range=None, from_date=None, to_date=None, filters=None):
 				line.append((x.get("s") or "") + (" late" if x.get("late") else ""))
 		data.append(line)
 	widths = [14, 26, 20, 22, 10, 11, 12, 11, 12, 13, 14, 12, 10, 14, 13, 9, 14] + ([9] * (len(head) - 17))
+	data, widths, _fz = _add_post_project(data, widths)
 	xlsx = make_xlsx(data, "Exceptions", column_widths=widths, header_index=0)
 	provide_binary_file("Exceptions %s to %s" % (f, t), "xlsx", xlsx.getvalue())
 
@@ -1732,6 +1759,56 @@ def get_attendance_report(period=None, month=None, year=None):
 	return _report(per, f, t, label)
 
 
+def _add_post_project(rows, widths=None, freeze=None):
+	"""Every sheet that lists employees (an "Employee ID" column in row 1) also gets the employee's Designation (post) and
+	Project, right after Employee / Department (Project right after an existing Designation). Done here once so every Excel
+	export carries them. Returns (rows, widths, freeze) with the widths / freeze pane moved to match. Never raises."""
+	try:
+		if not rows or "Employee ID" not in list(rows[0]):
+			return rows, widths, freeze
+		head = list(rows[0])
+		add = [c for c in ("Designation", "Project") if c not in head]
+		if not add:
+			return rows, widths, freeze
+		idc = head.index("Employee ID")
+		if "Designation" in head:
+			pos = head.index("Designation") + 1
+		else:
+			pos = max(head.index(c) for c in ("Employee ID", "Employee", "Department") if c in head) + 1
+		ids = sorted({r[idc] for r in rows[1:] if len(r) > idc and r[idc]})
+		emp = {e.name: e for e in frappe.get_all("Employee", filters={"name": ["in", ids or ["__none__"]]}, fields=["name", "designation", "custom_project"])} \
+			if frappe.db.has_column("Employee", "custom_project") else {}
+		projects = {p.name: p.project_name for p in frappe.get_all("Project", fields=["name", "project_name"])}
+		out = [head[:pos] + add + head[pos:]]
+		for r in rows[1:]:
+			r = list(r)
+			if not any(v not in (None, "") for v in r):
+				out.append(r)
+				continue
+			e = emp.get(r[idc]) if len(r) > idc else None
+			vals = []
+			if "Designation" in add:
+				vals.append((e.designation or "") if e else "")
+			if "Project" in add:
+				vals.append(projects.get(e.custom_project, e.custom_project or "") if e else "")
+			r = r + [""] * (pos - len(r)) if len(r) < pos else r
+			out.append(r[:pos] + vals + r[pos:])
+		if widths:
+			widths = list(widths)
+			if len(widths) >= pos:
+				widths = widths[:pos] + [22 if c == "Designation" else 16 for c in add] + widths[pos:]
+		if freeze:
+			from openpyxl.utils.cell import column_index_from_string, coordinate_from_string, get_column_letter as _gcl
+			col, row = coordinate_from_string(freeze)
+			ci = column_index_from_string(col)
+			if ci - 1 > pos - 1:
+				freeze = "%s%s" % (_gcl(ci + len(add)), row)
+		return out, widths, freeze
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "Punch audit: designation / project columns failed")
+		return rows, widths, freeze
+
+
 def _xlsx_book(sheets):
 	"""[(title, rows, widths, freeze)] -> .xlsx bytes. Row 1 of each sheet is a bold, frozen, filterable header."""
 	from datetime import date
@@ -1744,6 +1821,7 @@ def _xlsx_book(sheets):
 	wb = openpyxl.Workbook()
 	wb.remove(wb.active)
 	head_font, head_fill = Font(bold=True, color="FFFFFF"), PatternFill("solid", fgColor="4F46E5")
+	sheets = [(t,) + _add_post_project(r, w, fz) for t, r, w, fz in sheets]
 	for title, rows, widths, freeze in sheets:
 		ws = wb.create_sheet(re.sub(r"[\\/*?:\[\]]", " ", title)[:31])
 		for r in rows:
@@ -1943,9 +2021,31 @@ def export_attendance_report(period=None, month=None, year=None, view=None, filt
 
 
 # ---- Live check: who must do the live face scan (turn head / blink) before Mark In / Mark Out --------------------
-# Employee.custom_live_face_check, read by liveness_service.active_for(). HR / Admin switch it for anyone; a Dept Head
-# for the people in their own team (the same team the page already shows them), never for themselves.
+# Employee.custom_live_face_check, read by liveness_service.active_for(). Who may switch it (site_config):
+#   jew_hrms_live_check_hr     list of user emails -> may switch anyone. When this list is set, HR roles alone do not
+#                              give the switch; when it is not set, LIVE_HR_ROLES do.
+#   jew_hrms_live_check_heads  list of user emails -> Dept Heads who may switch their own team only.
+# Admin / System Manager roles alone never give the switch. Nobody switches their own.
 LIVE_FLAG = "custom_live_face_check"
+LIVE_HR_ROLES = {"HR Manager", "JEW HRMS HR", "JEW HRMS Owner"}
+
+
+def _conf_emails(key):
+	return {str(e).strip().lower() for e in (frappe.conf.get(key) or []) if e}
+
+
+def _live_check_rights():
+	"""None = may switch anyone; a set = may switch these employees (an allowed Dept Head's team); False = no switching."""
+	user = frappe.session.user
+	if user == "Administrator":
+		return None
+	emails = _user_emails(user)
+	hr = _conf_emails("jew_hrms_live_check_hr")
+	if (emails & hr) if hr else (set(frappe.get_roles(user)) & LIVE_HR_ROLES):
+		return None
+	if emails & _conf_emails("jew_hrms_live_check_heads"):
+		return set(_team_ids(user))
+	return False
 
 
 def _face_counts(ids):
@@ -2062,6 +2162,54 @@ def save_employee_mobile(employee=None, mobile=None):
 	return {"employee": employee, "mob": num}
 
 
+WA_TEXT_MAX = 1500
+
+
+@frappe.whitelist(methods=["POST"])
+def send_wa_message(employee=None, mobile=None, text=None):
+	"""Send the text typed in the WhatsApp box straight from the company WhatsApp number (the linked gateway on this server,
+	the one the Daily Entry Report uses) to the employee. The number is the one on the Employee / User record; a number typed
+	in the box is used only when the employee has none. Same scope as the page (HR / Admin: anyone, a Dept Head: their team).
+	The gateway only sends text here, spaces the messages out and has a daily cap; every message is noted on the employee."""
+	_require_access()
+	if not employee or not frappe.db.exists("Employee", employee):
+		frappe.throw(_("Employee not found."))
+	sc = _scope()
+	if sc is not None and employee not in sc:
+		frappe.throw(_("This employee is not in your team."), frappe.PermissionError)
+	text = (text or "").strip()
+	if not text:
+		frappe.throw(_("Write a message first."))
+	if len(text) > WA_TEXT_MAX:
+		frappe.throw(_("The message is too long (maximum {0} characters).").format(WA_TEXT_MAX))
+	num = (_setup_info([employee]).get(employee) or {}).get("mob") or _norm_mobile(mobile)
+	if not num:
+		frappe.throw(_("This employee has no valid 10-digit mobile number."))
+	conf = frappe.conf.get("daily_report_whatsapp") or {}
+	if not conf.get("gateway") or not conf.get("token"):
+		frappe.throw(_("WhatsApp sending is not set up on this site. Use Open WhatsApp instead."))
+	if conf.get("hr_messages") is not None and not cint(conf.get("hr_messages")):
+		frappe.throw(_("Sending WhatsApp from this page is switched off. Use Open WhatsApp instead."))
+	import requests
+
+	try:
+		r = requests.post(str(conf["gateway"]).rstrip("/") + "/send_text", json={"to": "91" + num, "text": text},
+		                  headers={"Authorization": "Bearer " + str(conf["token"])}, timeout=60)
+	except requests.RequestException:
+		frappe.log_error(title="Punch audit WhatsApp: gateway not reachable")
+		frappe.throw(_("Could not reach the WhatsApp service. Use Open WhatsApp instead."))
+	if r.status_code != 200:
+		try:
+			why = (r.json() or {}).get("error") or ""
+		except ValueError:
+			why = ""
+		frappe.throw(_("The WhatsApp message was not sent: {0}").format(why or r.status_code))
+	frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "Employee", "reference_name": employee,
+	                "content": "WhatsApp message sent from the company number by %s (Punch audit page) to +91%s: %s" % (frappe.session.user, num, text[:300])}
+	               ).insert(ignore_permissions=True)
+	return {"employee": employee, "mob": num, "sent": 1}
+
+
 @frappe.whitelist()
 def get_live_check():
 	"""Active employees the viewer may switch the live face check for: everyone for HR / Admin, the own team for a Dept Head."""
@@ -2069,9 +2217,11 @@ def get_live_check():
 	viewer = _viewer()
 	if not frappe.db.has_column("Employee", LIVE_FLAG):
 		return {"ready": False, "rows": [], "viewer": viewer}
-	sc = _scope()
+	sc = _live_check_rights()
+	if sc is False:
+		return {"ready": True, "allowed": False, "rows": [], "viewer": viewer, "all": False}
 	if sc is not None and not sc:
-		return {"ready": True, "rows": [], "viewer": viewer, "all": False}
+		return {"ready": True, "allowed": True, "rows": [], "viewer": viewer, "all": False}
 	cond, args = "e.status = 'Active'", {}
 	if sc is not None:
 		cond += " and e.name in %(sc)s"
@@ -2089,8 +2239,8 @@ def get_live_check():
 		ok, pend = faces.get(r.name, (0, 0))
 		out.append({"id": r.name, "name": r.employee_name or r.name, "dept": r.dept, "desig": r.desig, "proj": r.proj, "live": cint(r.live),
 		            "face": "ok" if ok else ("pending" if pend else "none"), "head": heads.get(r.head, ""), "app": 1 if r.uid else 0,
-		            "can": 0 if (sc is not None and r.name == own) else 1})
-	return {"ready": True, "rows": out, "viewer": viewer, "all": sc is None}
+		            "can": 0 if r.name == own else 1})
+	return {"ready": True, "allowed": True, "rows": out, "viewer": viewer, "all": sc is None}
 
 
 @frappe.whitelist(methods=["POST"])
@@ -2101,12 +2251,13 @@ def set_live_check(employee=None, enabled=None):
 		frappe.throw(_("Live check is not set up on this site."))
 	if not employee or not frappe.db.exists("Employee", employee):
 		frappe.throw(_("Employee not found."))
-	sc = _scope()
-	if sc is not None:
-		if employee not in sc:
-			frappe.throw(_("You can switch the live face check only for your own team."), frappe.PermissionError)
-		if employee == frappe.db.get_value("Employee", {"user_id": frappe.session.user}, "name"):
-			frappe.throw(_("Your own live face check can be changed by HR or your Dept Head."), frappe.PermissionError)
+	sc = _live_check_rights()
+	if sc is False:
+		frappe.throw(_("Only HR can switch the live face check."), frappe.PermissionError)
+	if sc is not None and employee not in sc:
+		frappe.throw(_("You can switch the live face check only for your own team."), frappe.PermissionError)
+	if frappe.session.user != "Administrator" and employee == frappe.db.get_value("Employee", {"user_id": frappe.session.user}, "name"):
+		frappe.throw(_("Your own live face check is switched by HR or your Dept Head."), frappe.PermissionError)
 	on = 1 if cint(enabled) else 0
 	if cint(frappe.db.get_value("Employee", employee, LIVE_FLAG)) != on:
 		frappe.db.set_value("Employee", employee, LIVE_FLAG, on, update_modified=False)
@@ -2114,3 +2265,150 @@ def set_live_check(employee=None, enabled=None):
 		                "content": "Live face check turned %s by %s" % ("ON" if on else "OFF", frappe.session.user)}).insert(ignore_permissions=True)
 		frappe.db.commit()
 	return {"employee": employee, "live": on}
+
+# ---- Time changed: punches whose time came from a phone clock that was set by hand (Settings -> Date & time).
+# The app writes Mark IN / OUT with the PHONE time; the server time the punch really arrived is the checkin's creation.
+TC_MIN_DIFF = 5        # minutes of phone-vs-server difference that count
+TC_CLEAR_DIFF = 30     # from this many minutes a single punch is clearly a changed phone time
+TC_LATE_GRACE = 15     # minutes after shift start that are not late
+
+
+def _tc_time(v):
+	from datetime import datetime as _dt, timedelta as _td
+	if v is None:
+		return None
+	if isinstance(v, _td):
+		s = int(v.total_seconds()) % 86400
+		return _dt.min.replace(hour=s // 3600, minute=(s % 3600) // 60).time()
+	return frappe.utils.get_time(v)
+
+
+def _tc_mobile(*vals):
+	for v in vals:
+		d = re.sub(r"\D", "", re.sub(r"\.0+$", "", str(v or "").strip()))
+		if len(d) > 10 and d.startswith("91"):
+			d = d[-10:]
+		if len(d) == 10 and d[0] in "6789":
+			return d
+	return ""
+
+
+def _time_change_rows(f, t):
+	from datetime import datetime as _dt
+	sc = _scope()
+	emps = {e.name: e for e in frappe.get_all("Employee", fields=["name", "employee_name", "designation", "department", "custom_project", "cell_number",
+	                                                               "user_id", "default_shift", "custom_dept_head_email"], limit_page_length=0)}
+	projects = {p.name: p.project_name for p in frappe.get_all("Project", fields=["name", "project_name"])}
+	shifts = {s.name: (_tc_time(s.start_time), _tc_time(s.end_time)) for s in frappe.get_all("Shift Type", fields=["name", "start_time", "end_time"])}
+	for k, (st, en) in list(shifts.items()):
+		if st and en and en <= st and en.hour < 12:   # e.g. "Site Time" 9:00 - 6:00 means 6:00 PM
+			shifts[k] = (st, en.replace(hour=en.hour + 12))
+	lo, hi = "%s 00:00:00" % f, "%s 00:00:00" % add_days(t, 1)
+	rows = frappe.db.sql("""select name, employee, log_type, time, creation, owner, shift from `tabEmployee Checkin`
+		where (creation >= %s and creation < %s) or (time >= %s and time < %s)""", (lo, hi, lo, hi), as_dict=True)
+	out = {}
+	for r in rows:
+		e = emps.get(r.employee)
+		if not e or not e.user_id or r.owner != e.user_id or (sc is not None and r.employee not in sc):
+			continue   # only punches the employee made himself in the app
+		diff = round((r.time - r.creation).total_seconds() / 60.0)
+		date_changed = r.time.date() != r.creation.date()
+		if abs(diff) < TC_MIN_DIFF and not date_changed:
+			continue
+		shift = r.shift or e.default_shift or ""
+		st, en = shifts.get(shift, (None, None))
+		real_t, shown_t = r.creation, r.time
+		hidden = ""
+		if date_changed:
+			what = "Phone DATE changed: punch made on %s but shown as %s" % (real_t.strftime("%d-%m-%Y"), shown_t.strftime("%d-%m-%Y"))
+			hidden = "date"
+		elif r.log_type == "OUT" and diff > 0:
+			end_dt = _dt.combine(real_t.date(), en) if en and st and en > st else None
+			if end_dt and real_t < end_dt:
+				early = round((end_dt - real_t).total_seconds() / 60.0)
+				what = "Left %d min before shift end, OUT shown %d min later%s" % (early, diff, " (after shift end)" if shown_t >= end_dt else "")
+				hidden = "out"
+			else:
+				what = "OUT shown %d min later than real" % diff
+		elif r.log_type == "IN" and diff < 0:
+			start_dt = _dt.combine(real_t.date(), st) if st else None
+			late = round((real_t - start_dt).total_seconds() / 60.0) if start_dt else 0
+			if start_dt and late > TC_LATE_GRACE:
+				what = "Came %d min after shift start, IN shown %d min earlier%s" % (late, -diff, " (on time)" if (shown_t - start_dt).total_seconds() / 60.0 <= TC_LATE_GRACE else "")
+				hidden = "in"
+			else:
+				what = "IN shown %d min earlier than real" % -diff
+		else:
+			what = "%s shown %d min %s than real (nothing gained)" % (r.log_type, abs(diff), "later" if diff > 0 else "earlier")
+		x = out.get(r.employee)
+		if not x:
+			dh = (e.custom_dept_head_email or "").lower()
+			x = out[r.employee] = {"id": r.employee, "name": e.employee_name, "desig": e.designation or "", "dept": e.department or "",
+				"proj": projects.get(e.custom_project, e.custom_project or ""), "shift": shift,
+				"shift_time": "%s - %s" % (st.strftime("%H:%M"), en.strftime("%H:%M")) if st and en else "",
+				"head": (frappe.db.get_value("User", {"email": dh}, "full_name") if dh else "") or "",
+				"mobile": _tc_mobile(e.cell_number, frappe.db.get_value("User", e.user_id, "mobile_no")), "punches": []}
+		x["punches"].append({"date": str(real_t.date()), "type": r.log_type, "shown": str(shown_t), "real": str(real_t.replace(microsecond=0)),
+			"diff": diff, "what": what, "hidden": hidden})
+	res = []
+	for x in out.values():
+		p = sorted(x["punches"], key=lambda y: y["real"])
+		x["punches"] = p
+		x["n"] = len(p)
+		x["out_hidden"] = sum(1 for y in p if y["hidden"] == "out")
+		x["in_hidden"] = sum(1 for y in p if y["hidden"] == "in")
+		x["date_changed"] = sum(1 for y in p if y["hidden"] == "date")
+		x["max"] = max(abs(y["diff"]) for y in p)
+		hid = x["out_hidden"] + x["in_hidden"] + x["date_changed"]
+		x["level"] = "clear" if hid and any(abs(y["diff"]) >= TC_CLEAR_DIFF for y in p if y["hidden"]) else ("small" if hid else "nogain")
+		res.append(x)
+	order = {"clear": 0, "small": 1, "nogain": 2}
+	res.sort(key=lambda x: (order[x["level"]], -(x["out_hidden"] + x["in_hidden"] + x["date_changed"]), -x["max"], x["name"]))
+	return res
+
+
+@frappe.whitelist()
+def get_time_change(range=None, from_date=None, to_date=None):
+	"""Employees who marked IN / OUT with a phone time set by hand: shown (phone) vs real (server) time of every such punch."""
+	_require_access()
+	f, t = _resolve_range(range, from_date, to_date)
+	return {"rows": _time_change_rows(f, t), "range": {"from": str(f), "to": str(t)}, "all": _scope() is None,
+	        "min_diff": TC_MIN_DIFF, "clear_diff": TC_CLEAR_DIFF}
+
+
+@frappe.whitelist()
+def export_time_change(range=None, from_date=None, to_date=None, filters=None):
+	_require_access()
+	f, t = _resolve_range(range, from_date, to_date)
+	try:
+		fl = json.loads(filters) if filters else {}
+	except Exception:
+		fl = {}
+	q = str(fl.get("q") or "").strip().lower()
+	lvl = fl.get("level") or "all"
+	rows = [x for x in _time_change_rows(f, t) if (not q or q in x["name"].lower() or q in x["id"].lower())
+	        and (not fl.get("dept") or x["dept"] == fl.get("dept")) and (not fl.get("proj") or x["proj"] == fl.get("proj"))
+	        and (lvl == "all" or x["level"] == lvl)]
+	LV = {"clear": "Clear - time changed to hide late / early", "small": "Small difference (5-29 min)", "nogain": "Time different, nothing hidden"}
+	summ = [["Employee ID", "Employee", "Designation", "Project", "Department", "Department Head", "Mobile", "Shift", "Result",
+	         "Punches with changed time", "Left early, OUT shown later", "Came late, IN shown earlier", "Phone date changed", "Biggest difference (min)"]]
+	for x in rows:
+		summ.append([x["id"], x["name"], x["desig"], x["proj"], x["dept"], x["head"], x["mobile"] or "Not in ERP", (x["shift"] + " " + x["shift_time"]).strip(),
+		             LV[x["level"]], x["n"], x["out_hidden"], x["in_hidden"], x["date_changed"], x["max"]])
+	sheets = [("Summary", summ, [13, 26, 20, 14, 18, 18, 13, 24, 34, 12, 12, 12, 10, 12], "C2")]
+	used = {"Summary"}
+	for x in rows:
+		title = re.sub(r"[\\/*?:\[\]]", " ", x["name"])[:28].strip()
+		base, k = title, 2
+		while title in used:
+			title = "%s %d" % (base[:26], k)
+			k += 1
+		used.add(title)
+		data = [["Date", "Punch", "Shown time (phone)", "Real time (server)", "Difference (min)", "What happened"]]
+		for p in x["punches"]:
+			data.append([getdate(p["date"]), p["type"], get_datetime(p["shown"]).strftime("%d-%m-%Y %I:%M %p"), get_datetime(p["real"]).strftime("%d-%m-%Y %I:%M %p"), p["diff"], p["what"]])
+		data += [[], ["Employee", x["name"]], ["Employee ID", x["id"]], ["Designation", x["desig"]], ["Project", x["proj"]], ["Department", x["dept"]],
+		         ["Department Head", x["head"]], ["Mobile", x["mobile"] or "Not in ERP"], ["Shift", (x["shift"] + " " + x["shift_time"]).strip()],
+		         ["Result", LV[x["level"]]], [], ["+ = shown later than real (leaving early hidden), - = shown earlier than real (coming late hidden)"]]
+		sheets.append((title, data, [13, 8, 20, 20, 12, 70], "A2"))
+	provide_binary_file("Time changed %s to %s" % (f, t), "xlsx", _xlsx_book(sheets))

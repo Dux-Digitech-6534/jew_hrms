@@ -1,0 +1,170 @@
+"""HR Rules Center – the list of every HR rule (Phase 1).
+
+One line per rule: key, head, sub-head, label, help, kind, default, legacy source, code location, levels, options, decision.
+- kind:    int | float | check | select | text | time | date | json
+- default: today's hardcoded value (the last fallback)
+- legacy:  where the value lives today, read until the rule is saved in Settings:
+           "conf:<site_config key>"  or  "single:<DocType>.<field>"
+- levels:  where an override is allowed: "" = global only, "C" Company, "P" Project, "E" Employee (e.g. "CPE")
+"""
+from collections import OrderedDict, namedtuple
+
+Rule = namedtuple("Rule", "key head sub label help kind default legacy source levels options decision")
+
+HEADS = [
+	{"id": "late", "label": "Late / early", "icon": "alarm"},
+	{"id": "mark", "label": "Attendance marking", "icon": "check"},
+	{"id": "sunday", "label": "Sunday / holidays", "icon": "calendar"},
+	{"id": "leave", "label": "Leave", "icon": "sun"},
+	{"id": "approval", "label": "Approval flow", "icon": "route"},
+	{"id": "payroll", "label": "Payroll", "icon": "rupee"},
+	{"id": "notify", "label": "Notifications", "icon": "bell"},
+	{"id": "audit", "label": "Punch audit / face", "icon": "shield"},
+	{"id": "project", "label": "Project / site rules", "icon": "building"},
+	{"id": "worker", "label": "Worker attendance", "icon": "hard"},
+	{"id": "advance", "label": "Advance salary", "icon": "wallet"},
+]
+
+LATE_ACTIONS = ["Half Day every time", "Half Day after monthly allowance", "Warning only"]
+
+_R = []
+
+
+def r(key, head, sub, label, help, kind, default, legacy=None, source="", levels="CPE", options=None, decision=""):
+	_R.append(Rule(key, head, sub, label, help, kind, default, legacy, source, levels, options, decision))
+
+
+# ---------------- Late / early ----------------
+r("late.coming_action", "late", "Late coming (after policy grace)", "Action on late coming", "IN after shift start + policy grace", "select", "Half Day every time", source="api.py:911-928", options=LATE_ACTIONS, decision="Three late rules overlap – which to keep")
+r("late.arrival_grace", "late", "Late arrival (strict rule)", "Late arrival grace (minutes)", "An IN this many minutes after shift start counts as one late day", "int", 15, source="api.py:88", decision="Punch audit uses 15, policy 10 – pick one")
+r("late.arrival_allow", "late", "Late arrival (strict rule)", "Late days allowed per month", "This many late days are free; after that, Half Day", "int", 5, source="api.py:89")
+r("late.arrival_interval", "late", "Late arrival (strict rule)", "Half Day every N late days", "Half Day on the first late day after the allowance, then every N late days", "int", 3, source="api.py:96")
+r("late.arrival_waive", "late", "Late arrival (strict rule)", "Full hours waive lateness", "Late but worked full hours = no Half Day", "check", 1, source="api.py:933-944")
+r("late.req_cap", "late", "Late / early requests", "Request limit per type (per month)", "Late Coming and Early Going requests allowed per month, each", "int", 2, source="api.py:80 · App.tsx:1959")
+r("late.combined", "late", "Late / early requests", "Late + early total → Half Day", "At this many in a month, an approved request marks that day Half Day", "int", 5, source="api.py:72")
+r("late.past", "late", "Late / early requests", "Back-dated requests allowed", "Late/early requests for past dates", "check", 0, source="api.py:7422")
+r("late.approved_until", "late", "Approved late / early cut-offs", "Approved late valid until (HH:MM)", "An approved Late Coming request only covers an IN up to this time (blank = no limit). NP II and 6J: 11:00 today", "text", "", source="api.py:923-971 (jew_np2_6j_rules)", levels="CP")
+r("late.approved_early_from", "late", "Approved late / early cut-offs", "Approved early valid from (HH:MM)", "An approved Early Going request only covers an OUT from this time (blank = no limit). NP II and 6J: 17:00 today", "text", "", source="api.py:923-971 (jew_np2_6j_rules)", levels="CP")
+r("late.festival_cutoff", "late", "Festival days", "Festival day OUT cut-off", "An OUT at or after this time is not early going (IT department has its own time)", "time", "17:00:00", source="api.py:735")
+
+# ---------------- Attendance marking ----------------
+r("mark.missing_out", "mark", "Missing punches", "When OUT is missing", "A day with only an IN", "select", "Regularization Required", source="api.py:978", options=["Regularization Required", "Half Day", "Absent"])
+r("mark.in_only", "mark", "Missing punches", "IN-only day (nightly job)", "The docstring says Present + Missing Mark Out; the code does nothing", "select", "Nothing (as today)", source="api.py:1257-1266", options=["Nothing (as today)", "Present + Missing Mark Out", "Half Day"], decision="What should happen")
+r("mark.lookback", "mark", "Nightly reconcile and auto Absent", "Look-back days", "The nightly job builds attendance this many days back", "int", 30, source="api.py:1209", levels="")
+r("mark.auto_absent", "mark", "Nightly reconcile and auto Absent", "Auto Absent", "A past working day with no punch or leave becomes Absent", "check", 1, source="api.py:1163-1206")
+r("mark.holiday_src", "mark", "Nightly reconcile and auto Absent", "Holiday list for auto Absent", "Which list decides whether the day was a holiday", "select", "Company default", source="api.py:1157", options=["Company default", "Employee holiday list", "Site Sunday list"], decision="Site staff may be marked Absent wrongly")
+r("mark.radius", "mark", "Location", "Default geofence radius (m)", "Used when the location / assignment has no radius", "int", 100, source="attendance_fields.py:105")
+r("mark.location_optional", "mark", "Location", "Location not required", "Punch allowed without being inside an attendance location (14 employees today, Employee checkbox)", "check", 0, source="Employee.jew_location_optional")
+r("mark.manual_window", "mark", "Manual changes and regularization", "Manual change window", "Which months can be changed", "select", "Current + previous month", source="api.py:2258-2389", options=["Current month only", "Current + previous month", "Until salary slip"])
+r("mark.always_present", "mark", "Manual changes and regularization", "Regularization = always Present", "Half Day / late / early decisions also become Present", "check", 1, legacy="conf:jew_regularization_always_present", source="site_config jew_regularization_always_present")
+r("mark.od_office", "mark", "Manual changes and regularization", "Half-day OD + office minimum hours", "This many office hours = Present", "float", 2, source="api.py:749")
+
+# ---------------- Sunday / holidays ----------------
+r("sun.default", "sunday", "Sunday default Present", "Sunday default Present", "A past Sunday with no record becomes Present", "check", 0, legacy="conf:jew_sunday_default_present", source="site_config jew_sunday_default_present")
+r("sun.lookback", "sunday", "Sunday default Present", "Sundays look-back (days)", "Sundays within this many days", "int", 14, source="api.py:2093", levels="")
+r("sun.from", "sunday", "Sunday default Present", "Sunday rule effective from", "Applies to Sundays after this date", "date", "2026-11-22", legacy="conf:jew_sunday_rule_from", source="site_config jew_sunday_rule_from", decision="Two different defaults in code")
+r("sun.holiday_list", "sunday", "Sunday default Present", "Holiday list", "Which holiday list decides Sundays and holidays (blank = company default). Site staff get the site list today", "text", "", source="site_config jew_site_sunday_holiday_list · api.py:2048-2065", levels="CP")
+r("sun.four", "sunday", "Four-Sunday absent rule", "Four-Sunday rule", "4 consecutive Sundays with absences around them → Absent", "check", 1, source="api.py:2144")
+r("sun.mode", "sunday", "Four-Sunday absent rule", "How to count", "Both = Saturday AND Monday absent; Any = either one", "select", "Both", legacy="conf:jew_sunday_absent_mode", source="site_config jew_sunday_absent_mode · api.py:2164", options=["Both", "Any"])
+r("sun.nhd", "sunday", "National Holiday Duty", "NHD pay multiplier", "Pay for duty on a national holiday", "float", 2, source="api.py:1998", levels="CP")
+r("sun.nhd_site", "sunday", "National Holiday Duty", "NHD site", "Which site / town", "text", "Tikamgarh (NP2)", source="api.py:1961-1988", levels="CP")
+
+# ---------------- Leave ----------------
+r("leave.cl_cap", "leave", "CL / PL", "Max CL per month", "No more than this many CL days in a calendar month", "float", 2, source="api.py:67 · App.tsx:255")
+r("leave.paid", "leave", "CL / PL", "Paid leave types in payroll", "All other leave is unpaid (LWP)", "text", "Casual Leave, Privilege Leave", source="ABSS:11-12", levels="C", decision="Keep Sick Leave unpaid?")
+r("leave.pending", "leave", "CL / PL", "Pending leave reduces balance", "Unapproved leave is also deducted from the shown balance", "check", 0, legacy="conf:jew_pending_leave_counts", source="site_config jew_pending_leave_counts")
+r("leave.hide_balance", "leave", "CL / PL", "Hide leave balance in the app", "Employees do not see their balance (NP II and 6J today)", "check", 0, source="api.py:1364 (jew_np2_6j_rules)", levels="CP")
+r("leave.backdate", "leave", "Back-dating and form", "Back-dated leave (days)", "Leave can be applied this many days in the past", "int", 7, source="api.py:101 · App.tsx:1606")
+r("leave.reason", "leave", "Back-dating and form", "Reason required", "On the leave form", "check", 1, source="api.py:4899", levels="")
+r("leave.bday_on", "leave", "Birthday policy", "Birthday policy on", "Credit leave on the employee's birthday", "check", 0, legacy="conf:jew_hrms_birthday_policy", source="site_config jew_hrms_birthday_policy", levels="C")
+r("leave.bday", "leave", "Birthday policy", "Birthday credit (days)", "Days credited on a birthday", "float", 0.5, source="birthday_policy.py:25", levels="C")
+r("leave.bday_from", "leave", "Birthday policy", "Policy effective from", "Policy start date", "date", "2026-11-01", source="birthday_policy.py:26", levels="C")
+r("leave.bday_valid", "leave", "Birthday policy", "Credit valid until", "After the birthday", "select", "End of next month", source="birthday_policy.py:42-51", levels="C", options=["Same month", "End of next month", "3 months"])
+
+# ---------------- Approval flow ----------------
+r("appr.stages", "approval", "Leave stages", "Leave approval stages", "Order (approval chains become their own setting in Phase 7)", "text", "Dept Head → MD → HR", source="api.py:3066-3095", levels="")
+r("appr.skip_md", "approval", "Leave stages", "Skip MD for same-day / back-dated leave", "Straight to HR after the Dept Head", "check", 1, source="api.py:3013")
+r("appr.md", "approval", "Leave stages", "MD user", "MD stage of leave", "text", "", legacy="single:HR Settings.custom_leave_md_user", source="HR Settings custom_leave_md_user", levels="C")
+r("appr.hr", "approval", "Leave stages", "HR user", "HR stage of leave", "text", "", legacy="single:HR Settings.custom_leave_hr_user", source="HR Settings custom_leave_hr_user", levels="C")
+r("appr.remind", "approval", "Reminders and links", "Reminder every (days)", "Pending requests are never auto-approved", "int", 3, source="api.py:62", levels="")
+r("appr.link", "approval", "Reminders and links", "Email approval link valid for (days)", "Leave / late-early / OD", "int", 3, source="api.py:64", levels="")
+r("appr.cancel_link", "approval", "Reminders and links", "Cancellation link valid for (days)", "", "int", 7, source="api.py:65", levels="")
+r("appr.od_approvers", "approval", "People named in site_config today", "On Duty approvers for NP II / 6J", "One-step approvers of every NP II / 6J On Duty request (Bharat Jha today)", "json", "[]", legacy="conf:jew_od_approvers", source="site_config jew_od_approvers · api.py:6855-6884", levels="")
+r("appr.project_editors", "approval", "People named in site_config today", "Whole-project attendance editors", "These users see and edit attendance of the whole NP II + 6J project", "json", "[]", legacy="conf:jew_project_attendance_editors", source="site_config jew_project_attendance_editors · api.py:2224", levels="")
+r("appr.hod_projects", "approval", "People named in site_config today", "Project lock per user", "{user: [projects]} – punch audit, face approval and HOD scope limited to these projects", "json", "{}", legacy="conf:jew_punch_audit_user_projects", source="site_config jew_punch_audit_user_projects · api.py:208-247", levels="")
+r("appr.sole", "approval", "People named in site_config today", "Sole approver per employee", "{employee: approver} – one final approver for every request of that employee", "json", "{}", legacy="conf:jew_sole_approver", source="site_config jew_sole_approver · api.py:3043-3063", levels="")
+r("appr.od_special", "approval", "People named in site_config today", "Final On Duty approver for 5 named employees", "Hardcoded list of 5 employee IDs → Sunil Surana", "text", "Sunil Surana (5 employees)", source="api.py:6841-6842", levels="", decision="Move to approval chain")
+
+# ---------------- Payroll ----------------
+r("pay.basis", "payroll", "Working and paid days", "Working days basis", "How days are counted for salary", "select", "Calendar days (holidays paid)", source="ABSS:325", levels="C", options=["Calendar days (holidays paid)", "Fixed 26 days", "Calendar minus weekly offs"])
+r("pay.status", "payroll", "Working and paid days", "Paid statuses", "Which attendance statuses are paid", "text", "Present, Half Day (½)", source="ABSS:334-342", levels="C", decision="Is WFH paid?")
+r("pay.auto", "payroll", "Working and paid days", "Automatic salary slips", "On the last day of the month", "check", 1, source="api.py:6330", levels="C")
+r("pay.full", "payroll", "Components", "Components paid in full", "Not prorated", "text", "Tiffin Allowance", source="api.py:6452 · ABSS:274", levels="C")
+r("pay.pt", "payroll", "Components", "Professional Tax slabs", "Gross from / to → PT, March amount (today a formula run through eval)", "json", "[[0,18750,0,0],[18751,25000,125,125],[25001,33333,167,167],[33334,null,208,212]]", source="api.py:6639", levels="C")
+
+# ---------------- Notifications ----------------
+r("n.sender", "notify", "Sender and failover", "Sender email account", "Leave / HR emails", "text", "HRMS", source="api.py:3361", levels="")
+r("n.failover", "notify", "Sender and failover", "Failover accounts", "Switch account when the sending limit is hit", "json", "[]", legacy="conf:jew_smtp_failover", source="site_config jew_smtp_failover", levels="")
+r("n.cool", "notify", "Sender and failover", "Failover cool-down (minutes)", "", "int", 60, source="email_failover.py:28", levels="")
+r("n.daily_time", "notify", "Daily and HR notices", "Daily staff report time", "", "time", "10:00:00", source="hooks.py:222", levels="")
+r("n.daily_emp", "notify", "Daily and HR notices", "Daily report employees (IDs)", "JSON list of employee IDs in the 10:00 staff report (26 today)", "json", "[]", source="api.py:7917-7996", levels="", decision="Use a filter (project / department)?")
+r("n.daily_to", "notify", "Daily and HR notices", "Daily report recipients (emails)", "JSON list of email addresses", "json", "[]", source="api.py:7948", levels="")
+r("n.bday", "notify", "Daily and HR notices", "Birthday notice recipients (emails)", "JSON list of email addresses", "json", "[]", source="api.py:8091", levels="")
+r("n.failed", "notify", "Daily and HR notices", "Failed email alert every (minutes)", "To System Managers", "int", 15, source="hooks.py:220", levels="")
+r("n.proj_mail", "notify", "Project daily email", "Project daily attendance mail", "[{project, recipients}] – sent at 14:00 by a Server Script", "json", "[]", legacy="conf:jew_project_daily_mail", source="site_config jew_project_daily_mail", levels="")
+
+# ---------------- Punch audit / face ----------------
+r("a.tol", "audit", "Face and liveness", "Face match tolerance", "Lower = stricter (code default 0.55)", "float", 0.55, legacy="conf:jew_hrms_face_tolerance", source="face_service.py:11", levels="")
+r("a.passive", "audit", "Face and liveness", "Passive liveness score minimum", "Below this = not live", "float", 1.0, legacy="conf:jew_hrms_liveness_passive_min", source="site_config jew_hrms_liveness_passive_min", levels="")
+r("a.live_heads", "audit", "Face and liveness", "Live face check reviewers (Dept Head side)", "", "json", "[]", legacy="conf:jew_hrms_live_check_heads", source="site_config jew_hrms_live_check_heads", levels="")
+r("a.live_hr", "audit", "Face and liveness", "Live face check reviewers (HR side)", "", "json", "[]", legacy="conf:jew_hrms_live_check_hr", source="site_config jew_hrms_live_check_hr", levels="")
+r("audit.live_check", "audit", "Face and liveness", "Live face check on every punch", "Extra live check (5 employees today, Employee checkbox)", "check", 0, source="Employee.custom_live_face_check")
+r("a.drift", "audit", "Flags", "Phone clock difference (warning / serious)", "Difference between phone and server time", "text", "120 s / 600 s", source="punch_audit.py:43-44", levels="")
+r("a.centre", "audit", "Flags", "Too close to centre (m)", "Median of the last 6 punches", "float", 3, source="punch_audit.py:46", levels="")
+r("a.newdev", "audit", "Flags", "New device look-back (days)", "Compared with the most used device over this many days", "int", 60, source="punch_audit.py:49", levels="")
+r("a.ret", "audit", "Photos and range", "Photo retention (days)", "", "int", 90, source="punch_audit.py:54", levels="")
+r("a.range", "audit", "Photos and range", "Maximum custom date range (days)", "", "int", 92, source="punch_audit.py:51", levels="")
+r("a.depth", "audit", "Photos and range", "Dept Head team depth", "How many levels down (attendance uses 6, punch audit 4, approvals 1)", "int", 4, source="punch_audit.py:98-116", levels="")
+
+# ---------------- Project / site rules ----------------
+r("proj.np26", "project", "NP II / 6J rule set", "NP II / 6J special rules on", "Switches on: approved late till 11:00 / early from 17:00, hidden leave balance, one-step On Duty, site Sunday list, NHD", "check", 0, legacy="conf:jew_np2_6j_rules", source="site_config jew_np2_6j_rules · api.py:1905-1988", levels="")
+r("proj.np26_projects", "project", "NP II / 6J rule set", "Projects that count as NP II / 6J", "Site Project names hardcoded in code", "text", "MPJNM - NP - II, MPUSIP - 6J", source="api.py:1909", levels="", decision="Link Project ↔ Site Project")
+r("proj.nhd_roles", "project", "NP II / 6J rule set", "NHD eligible designations", "Designation keywords for National Holiday Duty", "text", "pump operator, valveman, guard, dosing operator, water supply", source="api.py:1961", levels="P")
+
+# ---------------- Worker attendance ----------------
+r("w.day", "worker", "Day and overtime", "Paid day hours", "Overtime starts after this", "float", 8, source="overtime_v3.py:26", levels="CP")
+r("w.otmin", "worker", "Day and overtime", "Minimum overtime (minutes)", "Less than this is not counted", "int", 30, source="overtime_v3.py:37", levels="CP")
+r("w.otdiv", "worker", "Day and overtime", "Overtime hour rate = day pay ÷", "", "int", 8, source="overtime_v3.py:28", levels="C")
+r("w.mdiv", "worker", "Day and overtime", "Monthly worker day rate = salary ÷", "", "int", 26, source="payroll_v1.py:32", levels="C")
+r("w.hd", "worker", "Half day", "Half day below (hours)", "Fewer hours than this = half day", "float", 5, source="daily_report_v7.py:25", levels="CP")
+r("w.hdm", "worker", "Half day", "Half-day method", "The phone and the desk use different rules today", "select", "By hours (desk)", source="payroll_v5 / payroll_v7", levels="C", options=["By hours (desk)", "By lunch mark (phone)"], decision="Pick one rule")
+r("w.add", "worker", "Manual entry", "Manual attendance allowed at centres", "", "json", "[]", legacy="conf:face_attendance_add_centres", source="site_config face_attendance_add_centres", levels="")
+r("w.appr", "worker", "Manual entry", "HR approval required at centres", "", "json", "[]", legacy="conf:face_attendance_approval_centres", source="site_config face_attendance_approval_centres", levels="")
+r("w.hr_appr", "worker", "Manual entry", "Worker HR approvers", "", "json", "[]", legacy="conf:face_attendance_hr_approver", source="site_config face_attendance_hr_approver", levels="")
+r("w.report_to", "worker", "Manual entry", "Worker daily report recipients", "", "json", "[]", legacy="conf:face_attendance_daily_report_to", source="site_config face_attendance_daily_report_to", levels="")
+r("w.linkexp", "worker", "Manual entry", "Approval link expiry (days, 0 = never)", "Today the link never expires and needs no login", "int", 0, source="approval_v1.py", levels="", decision="Add an expiry and login?")
+r("w.early", "worker", "Scan guards", "Early logout question within (minutes)", "", "int", 30, source="scan_v5.py:28", levels="CP")
+r("w.gap", "worker", "Scan guards", "Re-scan gap (minutes)", "", "int", 2, source="face_attendance api.py:16", levels="CP")
+
+# ---------------- Advance salary ----------------
+r("adv.max", "advance", "Limits and recovery", "Maximum advance (0 = no limit)", "", "int", 0, source="salary_recovery.py:71-78", levels="C")
+r("adv.inst", "advance", "Limits and recovery", "Maximum instalments (0 = no limit)", "", "int", 0, source="salary_recovery.py:68-98", levels="C")
+r("adv.path", "advance", "Limits and recovery", "Recovered through", "Six or more recovery paths exist today", "select", "Staff salary slip", source="dux_advance_salary + face_attendance", levels="C", options=["Staff salary slip", "Worker payroll", "Wages payment"], decision="Prevent double recovery")
+
+REGISTRY = OrderedDict((x.key, x) for x in _R)
+
+# Rules the HRMS code reads through rules.get() (when site_config "jew_hr_rules_live" is 1). Phase 2, round 1.
+WIRED = {
+	# round 1
+	"leave.cl_cap", "leave.backdate", "late.req_cap", "late.combined", "appr.remind", "appr.link", "appr.cancel_link",
+	# round 2
+	"late.arrival_grace", "late.arrival_allow", "late.arrival_interval", "late.approved_until", "late.approved_early_from",
+	"mark.od_office", "mark.lookback", "mark.always_present", "sun.default", "sun.from", "sun.mode", "sun.lookback",
+	"leave.pending", "leave.bday_on", "leave.bday", "leave.bday_from", "appr.od_approvers", "appr.project_editors",
+	"appr.sole", "appr.hod_projects", "proj.np26", "a.tol", "n.failover", "a.centre", "a.newdev", "a.range", "a.depth",
+	# round 3
+	"pay.pt", "pay.full", "n.daily_emp", "n.daily_to", "n.bday",
+	# round 4 – worker attendance (face_attendance) and advance salary (dux_advance_salary)
+	"w.day", "w.otmin", "w.otdiv", "w.mdiv", "w.hd", "w.early", "w.gap", "w.add", "w.appr", "w.hr_appr", "w.report_to",
+	"adv.max", "adv.inst",
+}

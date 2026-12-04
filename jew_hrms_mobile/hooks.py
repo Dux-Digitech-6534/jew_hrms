@@ -153,6 +153,7 @@ doc_events = {
 		"validate": [
 			"jew_hrms_mobile.api.sync_leave_terminal_status",
 			"jew_hrms_mobile.api.validate_leave_application_cl_cap",
+			"jew_hrms_mobile.api.validate_leave_application_pending_balance",
 		],
 		"on_submit": [
 			"jew_hrms_mobile.api.sync_approved_leave_to_salary_slip",
@@ -164,6 +165,8 @@ doc_events = {
 			"jew_hrms_mobile.api.sync_employee_statutory_deductions",
 			# A Department Head (Dept Head Email) gets the "Punch Audit Team Only" role -> opens Punch audit, sees own team only
 			"jew_hrms_mobile.punch_audit.on_employee_update",
+			# Site employee (Site Time / NP2-6J shift) -> site Sunday-working holiday list (no-op unless site_config jew_site_sunday_holiday_list)
+			"jew_hrms_mobile.api.site_sunday_assign_on_update",
 		],
 	},
 	"Salary Structure Assignment": {
@@ -174,6 +177,7 @@ doc_events = {
 	},
 	"Attendance": {
 		"before_validate": "jew_hrms_mobile.attendance_fields.populate_attendance_fields",
+		"on_submit": "jew_hrms_mobile.api.np26_flag_nhd",
 	},
 	"Sales Invoice": {
 		"before_naming": "jew_hrms_mobile.sales_invoice_naming.set_credit_note_naming_series",
@@ -191,8 +195,12 @@ scheduler_events = {
 		# Reconcile past days that have check-ins but no Attendance:
 		# IN+OUT -> policy status (safety net); IN-only -> Present + Missing Mark Out regularization.
 		"jew_hrms_mobile.api.process_missing_attendance",
-		# Leave Applications stuck in the Owner-approval stage past OWNER_AUTO_APPROVE_DAYS
-		# advance automatically to HR, with an email noting Owner never acted.
+		# Sunday rule (no-op unless site_config has jew_sunday_default_present): default Present on finished Sundays; 4 absent Sundays -> Absent
+		"jew_hrms_mobile.api.run_site_sunday_assign_missing",
+		"jew_hrms_mobile.api.run_sunday_default_present",
+		"jew_hrms_mobile.api.run_sunday_four_absent_rule",
+		# Leave approval reminder: every 3 days to the approver of the stage a leave waits at (DH / MD / HR) until approved or
+		# rejected. Nothing is auto-approved or auto-forwarded (the name is historical).
 		"jew_hrms_mobile.api.auto_approve_stale_owner_leaves",
 		# Fires daily but only actually generates Salary Slips on the last day
 		# of the month (see run_month_end_salary_slip_generation's own check).

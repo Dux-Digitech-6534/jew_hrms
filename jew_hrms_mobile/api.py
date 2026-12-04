@@ -57,8 +57,8 @@ LEAVE_LEVELS = {
 	"not_started": "Not Started", "dept_head": "Department Head", "md": "MD",
 	"hr": "HR", "completed": "Completed", "rejected": "Rejected", "cancelled": "Cancelled",
 }
-# Dept Head / MD approvals are NEVER auto-approved or auto-forwarded. While a leave waits at one of those two
-# stages the approver is e-mailed a reminder every LEAVE_REMINDER_EVERY_DAYS days until they approve or reject.
+# Leave approvals (Dept Head / MD / HR) are NEVER auto-approved or auto-forwarded. While a leave waits at any stage the
+# approver of THAT stage is e-mailed a reminder every LEAVE_REMINDER_EVERY_DAYS days until they approve or reject.
 LEAVE_REMINDER_EVERY_DAYS = 3
 # leave_email_action.py (www) imports this; email-link approval is disabled (app/Desk only).
 EMAIL_ACTION_TOKEN_VALIDITY_DAYS = 3
@@ -99,6 +99,54 @@ LATE_ARRIVAL_HALF_DAY_INTERVAL = 3
 # window it's still blocked, same as before. See _initial_leave_stage for the
 # same-day/backdated -> straight-to-HR routing this enables.
 LEAVE_BACKDATE_ALLOWED_DAYS = 7
+
+
+# HR Rules Center (Phase 2). A wired rule reads its value from the Rules Center ONLY when this site has
+# site_config "jew_hr_rules_live": 1. Without that switch - or on any error - the constant above is used,
+# exactly as before. rules.get() resolves Employee -> Project -> Company -> global value.
+def _hr_rule(key, fallback, employee=None):
+	if not frappe.conf.get("jew_hr_rules_live"):
+		return fallback
+	try:
+		from jew_hrms_mobile import rules as _rules
+		value = _rules.get(key, employee=employee)
+		return fallback if value in (None, "") else value
+	except Exception:
+		frappe.log_error(title="HR Rules Center: {0}".format(key), message=traceback.format_exc())
+		return fallback
+
+
+def _rule_list(key, fallback):
+	"""A list rule (emails / employee IDs). Anything that is not a non-empty list falls back to the built-in list."""
+	v = _hr_rule(key, fallback)
+	return list(v) if isinstance(v, (list, tuple)) and v else list(fallback)
+
+
+def _num_text(n):
+	"""2.0 -> '2', 2.5 -> '2.5' for user messages."""
+	n = flt(n)
+	return str(int(n)) if n == int(n) else str(n)
+
+
+# HR Rules Center custom rules (rule_engine.py). Same switch as _hr_rule: without jew_hr_rules_live nothing runs.
+# _rules_fire returns the message of an Active "Block it with a message" rule, else None. It never raises.
+def _rules_on():
+	return bool(frappe.conf.get("jew_hr_rules_live"))
+
+
+def _re():
+	from jew_hrms_mobile import rule_engine
+	return rule_engine
+
+
+def _rules_fire(trigger, employee, ctx_fn, ref_doctype=None, ref_name=None, **kw):
+	if not _rules_on():
+		return None
+	try:
+		return (_re().fire(trigger, employee, ctx_fn, ref_doctype, ref_name, **kw) or {}).get("blocked")
+	except Exception:
+		frappe.log_error(title="JEW HRMS rule engine hook failed", message=traceback.format_exc())
+		return None
 # Every leave application gets a ready-to-post WhatsApp message (see _leave_whatsapp_payload). The app copies it and
 # opens this group; the employee pastes and taps Send. Override per site with site_config key
 # "jew_hrms_leave_whatsapp_group_url" (set it to "" to switch the WhatsApp step off).
@@ -131,7 +179,10 @@ def _attendance_logger():
 # (latitude, longitude, GPS accuracy, nearest site, distance) and why.
 PUNCH_REJECT_STAGES = {"geofence_failed", "location_not_assigned", "face_template_missing", "face_verification_failed",
 	"face_image_missing", "liveness_failed", "attendance_sequence_blocked", "inactive_employee", "employee_resolution_failed",
-	"duplicate_checkin_blocked"}
+	"duplicate_checkin_blocked", "phone_time_mismatch"}
+# Mark In / Mark Out is refused when the phone clock differs from the server clock by more than this many seconds
+# (phone date / time set by hand to hide coming late or leaving early).
+PHONE_TIME_MAX_DIFF_SECONDS = 300
 
 
 def _log_attendance_debug(stage, context):
@@ -205,6 +256,53 @@ def _require_owner():
 		frappe.throw(_("Permission denied"), frappe.PermissionError)
 
 
+# ---- HOD scope: a Department Head who is NOT HR / MD / System Manager sees and manages ONLY his own staff in every
+# section of the app, even when he also holds the JEW HRMS Admin role (Bharat Jha: NP II + 6J Chhatarpur). His staff =
+# his team tree (+ NP2/6J for the named attendance editors, see _attendance_team_names) + every active employee of the
+# projects set for him in site_config "jew_hod_projects" (or "jew_punch_audit_user_projects") + his own record.
+HOD_UNSCOPED_ROLES = {"Administrator", "System Manager", "JEW HRMS HR", "JEW HRMS Owner", "HR Manager", "HR User"}
+
+
+def _hod_projects(user):
+	for key in ("jew_hod_projects", "jew_punch_audit_user_projects"):
+		m = frappe.conf.get(key) or {}
+		if isinstance(m, dict):
+			for k, v in m.items():
+				if str(k).lower() == str(user).lower() and v:
+					return [str(x) for x in (v if isinstance(v, (list, tuple)) else [v])]
+	return []
+
+
+def _hod_scope(user=None):
+	"""None = no limit. Otherwise the set of Employee names this user may see / manage."""
+	u = user or frappe.session.user
+	if not u or u in ("Administrator", "Guest"):
+		return None
+	cache = getattr(frappe.local, "jew_hod_scope_cache", None)
+	if cache is None:
+		cache = {}
+		frappe.local.jew_hod_scope_cache = cache
+	if u in cache:
+		return cache[u]
+	out = None
+	if not _has_any(HOD_UNSCOPED_ROLES, u) and _is_any_dept_head(u):
+		names = set(_attendance_team_names(u))
+		projects = _hod_projects(u)
+		if projects:
+			names |= set(frappe.get_all("Employee", filters={"status": "Active", "custom_project": ["in", projects]}, pluck="name"))
+		own = _get_employee_for_user(u)
+		if own:
+			names.add(own.name)
+		out = names
+	cache[u] = out
+	return out
+
+
+def _in_hod_scope(employee, user=None):
+	scope = _hod_scope(user)
+	return scope is None or (employee in scope)
+
+
 def _employee_fields():
 	return {df.fieldname for df in frappe.get_meta("Employee").fields}
 
@@ -256,7 +354,7 @@ def _get_current_employee():
 
 def _require_employee(employee=None):
 	current = _get_current_employee()
-	if employee and employee != current.name and not _is_admin():
+	if employee and employee != current.name and not (_is_admin() and _in_hod_scope(employee)):
 		frappe.throw(_("Not permitted for this employee"), frappe.PermissionError)
 	return frappe.get_doc("Employee", employee) if employee and employee != current.name else current
 
@@ -363,7 +461,7 @@ def _geofence_result(employee, latitude, longitude):
 		return {"allowed": False, "code": "outside_location", "message": "Location is required."}
 	locations = _assigned_locations(employee)
 	if not locations:
-		return {"allowed": False, "code": "location_not_assigned", "message": "Location not assigned. Please contact admin."}
+		return {"allowed": False, "code": "location_not_assigned", "message": _location_missing_message(employee)}
 	nearest = None         # nearest centre overall (used for the "outside" message)
 	nearest_inside = None  # nearest location whose OWN radius contains the point
 	for location in locations:
@@ -590,11 +688,27 @@ def _attendance_status_payload(employee):
 		"location_status": location_state,
 		"face_status": {"registered": bool(face), "last_updated_on": face.last_updated_on if face else None, **_face_approval.status_extra(employee.name)},
 		"location_details": {"assigned": len(locations), "ready": bool(locations) or loc_optional, "optional": loc_optional, "status": location_state},
+		# what the app says when no location is assigned: the employee's Dept Head by name (else "admin")
+		"location_help": None if (locations or loc_optional) else _location_missing_message(employee.name),
 		"in_time_label": checkin_label,
 		"out_time_label": checkout_label,
 		# the app films the live scan (turn head / blink) before Mark In / Out when this is true
 		"live_scan": _live_scan_for(employee.name),
 	}
+
+
+def _location_missing_message(employee_name):
+	"""'Location not assigned' naming who can fix it: the employee's Dept Head (Dept Head Email -> user's name), who can
+	assign locations to their team from the app (Locations / geofence). Falls back to "admin"."""
+	try:
+		head = frappe.db.get_value("Employee", employee_name, "custom_dept_head_email") if frappe.db.has_column("Employee", "custom_dept_head_email") else None
+		head = (head or "").strip()
+		name = (frappe.db.get_value("User", {"name": head}, "full_name") or frappe.db.get_value("User", {"email": head}, "full_name")) if head else None
+		if name and name.strip():
+			return "Location not assigned. Please contact your Dept Head ({0}).".format(" ".join(name.split()))
+	except Exception:
+		pass
+	return "Location not assigned. Please contact admin."
 
 
 def _live_scan_for(employee_name):
@@ -719,7 +833,7 @@ def _finalize_od_half_present(employee, attendance_date, in_time=None, out_time=
 		                  "from `tabEmployee Checkin` where employee = %s and date(time) = %s", (employee, attendance_date))
 		in_time, out_time = (p[0][0], p[0][1]) if p else (None, None)
 	span = _office_span_hours(in_time, out_time)
-	if span < OD_HALF_OFFICE_MIN_HOURS:
+	if span < flt(_hr_rule("mark.od_office", OD_HALF_OFFICE_MIN_HOURS)):
 		return None
 	frappe.db.set_value("Attendance", att.name, {"status": "Present", "half_day_status": None, "late_entry": 0, "early_exit": 0, "attendance_request": req[0],
 	                                             "in_time": get_datetime(in_time), "out_time": get_datetime(out_time), "working_hours": round(span, 2)})
@@ -843,6 +957,7 @@ def _evaluate_attendance_policy(employee, attendance_date=None, in_time=None, ou
 	if od_hours and in_dt and out_dt:
 		working_hours = round(working_hours + od_hours, 2)
 	full_day_minimum_hours = float(policy.full_day_minimum_hours or 8)
+	np26 = _np26_on() and (policy.get("shift_name") == NP26_POLICY_SHIFT)
 	if in_dt:
 		allowed_in = datetime.combine(attendance_date, policy_shift_start) + timedelta(minutes=int(policy.late_coming_grace_minutes or 0))
 		if in_dt > allowed_in:
@@ -856,6 +971,8 @@ def _evaluate_attendance_policy(employee, attendance_date=None, in_time=None, ou
 				"employee": employee, "application_type": "Late Coming",
 				"application_date": attendance_date, "status": "Approved",
 			}))
+			if np26 and has_approved_late_coming and in_dt.time() > time(11, 0):
+				has_approved_late_coming = False   # special late-coming permission only covers arrival up to 11:00 AM
 			issues.append({
 				"issue_type": "Late Coming", "count": 0, "limit": 0,
 				"action": "Warn Only" if has_approved_late_coming else "Mark Half Day",
@@ -864,16 +981,21 @@ def _evaluate_attendance_policy(employee, attendance_date=None, in_time=None, ou
 		# fires independently of the "Late Coming" threshold/application check and is
 		# evaluated every day the employee is even slightly late, not only once the
 		# formal Late Coming grace is exceeded.
-		strict_allowed_in = datetime.combine(attendance_date, policy_shift_start) + timedelta(minutes=LATE_ARRIVAL_GRACE_MINUTES)
-		if in_dt > strict_allowed_in:
+		la_grace = cint(_hr_rule("late.arrival_grace", LATE_ARRIVAL_GRACE_MINUTES, employee))
+		la_allow = cint(_hr_rule("late.arrival_allow", LATE_ARRIVAL_MONTHLY_ALLOWANCE, employee))
+		la_interval = max(cint(_hr_rule("late.arrival_interval", LATE_ARRIVAL_HALF_DAY_INTERVAL, employee)), 1)
+		strict_allowed_in = datetime.combine(attendance_date, policy_shift_start) + timedelta(minutes=la_grace)
+		np26_late_excused = bool(np26 and in_dt.time() <= _parse_time(_hr_rule("late.approved_until", "11:00", employee), time(11, 0)) and frappe.db.exists("JEW Late Early Application", {
+			"employee": employee, "application_type": "Late Coming", "application_date": attendance_date, "status": "Approved"}))
+		if in_dt > strict_allowed_in and not np26_late_excused:   # approved special late coming (<= 11:00) is NOT a Late Mark
 			la_count = _issue_count(employee, "Late Arrival", attendance_date) + 1
 			la_is_half_day_trigger = (
-				la_count > LATE_ARRIVAL_MONTHLY_ALLOWANCE
-				and (la_count - LATE_ARRIVAL_MONTHLY_ALLOWANCE - 1) % LATE_ARRIVAL_HALF_DAY_INTERVAL == 0
+				la_count > la_allow
+				and (la_count - la_allow - 1) % la_interval == 0
 			)
 			hours_complete = bool(out_dt) and working_hours >= full_day_minimum_hours
 			la_action = "Mark Half Day" if (la_is_half_day_trigger and not hours_complete) else "Warn Only"
-			issues.append({"issue_type": "Late Arrival", "count": la_count, "limit": LATE_ARRIVAL_MONTHLY_ALLOWANCE, "action": la_action})
+			issues.append({"issue_type": "Late Arrival", "count": la_count, "limit": la_allow, "action": la_action})
 	if out_dt:
 		festival = _get_festival_exemption(attendance_date)
 		if festival:
@@ -889,7 +1011,10 @@ def _evaluate_attendance_policy(employee, attendance_date=None, in_time=None, ou
 				})
 		else:
 			allowed_out = datetime.combine(attendance_date, policy_shift_end) - timedelta(minutes=int(policy.early_going_grace_minutes or 0))
-			if out_dt < allowed_out:
+			# Site staff (NP2-6J Office + Site Time, all sites): a full day's hours (net of the break = Full Day Minimum Hours, e.g. 9:00-18:00 on a 9:30-18:30 shift) means the day is
+			# Present - leaving before shift end / the early-going grace is NOT an Early Going when the hours are already complete.
+			np26_hours_done = bool(policy.get("shift_name") in SITE_HOURS_DONE_SHIFTS and in_dt and working_hours >= full_day_minimum_hours)
+			if out_dt < allowed_out and not np26_hours_done:
 				# Same rule as Late Coming above: excused only by an APPROVED self-service
 				# Early Going application for this exact date; otherwise straight to Half
 				# Day, no free warnings.
@@ -897,6 +1022,8 @@ def _evaluate_attendance_policy(employee, attendance_date=None, in_time=None, ou
 					"employee": employee, "application_type": "Early Going",
 					"application_date": attendance_date, "status": "Approved",
 				}))
+				if np26 and has_approved_early_going and out_dt.time() < _parse_time(_hr_rule("late.approved_early_from", "17:00", employee), time(17, 0)):
+					has_approved_early_going = False   # special early-leaving permission only covers leaving from 5:00 PM
 				issues.append({
 					"issue_type": "Early Going", "count": 0, "limit": 0,
 					"action": "Warn Only" if has_approved_early_going else "Mark Half Day",
@@ -940,7 +1067,7 @@ def _evaluate_attendance_policy(employee, attendance_date=None, in_time=None, ou
 		od_req = None
 	if od_req:
 		od_half = od_req[1] or "On Duty"
-		od_office_ok = _office_span_hours(in_dt, out_dt) >= OD_HALF_OFFICE_MIN_HOURS
+		od_office_ok = _office_span_hours(in_dt, out_dt) >= flt(_hr_rule("mark.od_office", OD_HALF_OFFICE_MIN_HOURS, employee))
 		skip = ("Late Coming", "Late Arrival") if od_req[1] == "First Half" else ("Early Going",) if od_req[1] == "Second Half" else ()
 		issues = [i for i in issues if i.get("issue_type") not in skip and not (od_office_ok and i.get("issue_type") == "Short Hours")]
 	status = "Present" if not issues else "Regularization Pending"
@@ -1133,7 +1260,7 @@ def _mark_absent_unmarked(window_start, today_d, summary):
 			d = add_to_date(d, days=1)
 
 
-def process_missing_attendance(days_back=30):
+def process_missing_attendance(days_back=None):
 	"""Daily reconciliation of past days that have check-ins but no Attendance.
 
 	- IN + OUT  -> mark per the shift policy (safety net if the inline check-out mark was missed).
@@ -1143,7 +1270,7 @@ def process_missing_attendance(days_back=30):
 	Idempotent (days already marked are skipped) and never touches today (its
 	check-out may still arrive). Scheduled via hooks `daily`; also safe to run manually."""
 	today_d = getdate(today())
-	window_start = add_to_date(today_d, days=-int(days_back or 30))
+	window_start = add_to_date(today_d, days=-int(days_back or cint(_hr_rule("mark.lookback", 30)) or 30))
 	checkins = frappe.get_all(
 		"Employee Checkin",
 		filters={"time": [">=", window_start]},
@@ -1194,7 +1321,13 @@ def process_missing_attendance(days_back=30):
 	# app-users' unmarked working days -> Absent (safe scope: holidays/leave/existing skipped)
 	_mark_absent_unmarked(window_start, today_d, summary)
 	frappe.db.commit()
-	_attendance_logger().info("process_missing_attendance " + json.dumps(summary))
+	if _rules_on():
+		try:
+			summary["custom_rules"] = _re().run_daily()
+		except Exception:
+			frappe.db.rollback()
+			frappe.log_error(title="JEW HRMS rule engine daily run failed", message=traceback.format_exc())
+	_attendance_logger().info("process_missing_attendance " + json.dumps(summary, default=str))
 	return summary
 
 
@@ -1235,7 +1368,7 @@ def capabilities():
 		"can_apply_late_early": has_employee,
 		"can_request_regularization": has_employee,
 		"can_apply_on_duty": has_employee,
-		"can_approve_on_duty": _can_access_admin(),
+		"can_approve_on_duty": _can_access_admin() or _od_is_approver(),
 		"can_register_face": is_admin or is_dept_head,
 		"can_self_register_face": bool(employee) and _face_approval.self_register_enabled(employee.name),
 		"can_approve_face": _face_approval.can_approve(),
@@ -1251,6 +1384,9 @@ def capabilities():
 		"can_manage_shift_policy": is_admin or is_hr,
 		"can_manage_regularization": is_admin or is_hr,
 		"can_view_approvers": _can_access_admin(),
+		"can_view_my_decisions": bool(is_dept_head or _can_access_admin() or _od_is_approver()),
+		"can_cancel_team_leave": bool(is_dept_head or _is_workflow_hr() or _is_workflow_md()),
+		"my_approvers": _my_approvers(employee) if employee else {},
 		"is_admin": is_admin,
 		"is_hr": is_hr,
 		"is_owner": is_owner,
@@ -1265,6 +1401,7 @@ def get_employee_profile(employee=None):
 	payload = _employee_payload(doc)
 	payload["face_status"] = get_face_status(doc.name)
 	payload["locations"] = get_employee_locations(doc.name).get("locations", [])
+	payload["approvers"] = _my_approvers(doc)
 	return _ok({"employee_profile": payload})
 
 
@@ -1284,7 +1421,11 @@ def get_dashboard():
 	except Exception:
 		frappe.log_error(frappe.get_traceback(), "JEW HRMS dashboard leave balance failed")
 		leave_balance = []
+	hide_bal = _np26_is_site_employee(employee.name)
+	if hide_bal:
+		leave_balance = []
 	return _ok({
+		"hide_leave_balance": hide_bal,
 		"employee": _employee_payload(employee),
 		"today": {
 			"date": today(),
@@ -1421,7 +1562,7 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 		context["assigned_locations_count"] = len(locations)
 		if not locations and not _location_optional(employee.name):
 			_log_attendance_debug("location_not_assigned", context)
-			return _fail("Location not assigned. Please contact admin.", "location_not_assigned")
+			return _fail(_location_missing_message(employee.name), "location_not_assigned")
 
 		geo = _geofence_result(employee.name, latitude, longitude)
 		nearest = geo.get("nearest_location") or {}
@@ -1437,6 +1578,17 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 			return _fail(geo.get("message", "You are outside assigned location."), geo.get("code", "outside_location"), {"geofence": geo})
 
 		checkin_time = _checkin_datetime(timestamp)
+		_clock_diff = int((checkin_time - now_datetime()).total_seconds())
+		if abs(_clock_diff) > PHONE_TIME_MAX_DIFF_SECONDS:
+			context.update({"phone_time": str(checkin_time), "clock_diff_seconds": _clock_diff})
+			_log_attendance_debug("phone_time_mismatch", context)
+			return _fail("Your phone date / time is wrong by {0} minutes. Turn ON 'Automatic date & time' in phone Settings, then mark attendance again.".format(round(abs(_clock_diff) / 60.0)), "phone_time_mismatch")
+		_rule_block = _rules_fire("Punch " + log_type, employee.name, lambda: _re().punch_context(
+			employee.name, log_type, checkin_time, face_result.get("distance"), nearest.get("distance_meter"), timestamp))
+		if _rule_block:
+			frappe.db.commit()   # keep the rule-run line
+			_log_attendance_debug("blocked_by_hr_rule", {**context, "rule_message": _rule_block})
+			return _fail(_rule_block, "blocked_by_rule")
 		# One Mark In and one Mark Out per employee per day. _attendance_sequence() checks this when the punch starts, but two
 		# requests from the same phone can arrive together (a punch still waiting for GPS while the screen was reopened) and
 		# both passed it - and the old +-2 minute check - so both were saved. Serialize per employee: end this request's read
@@ -1551,7 +1703,7 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 							reg_doc = frappe.get_doc("JEW Attendance Regularization", reg_name)
 							reg_doc.status = "Marked Half Day"
 							reg_doc.approved_by = "Administrator"
-							reg_doc.remarks = "Auto-applied: {0}th late arrival this month (more than {1} min after shift start).".format(issue.get("count"), LATE_ARRIVAL_GRACE_MINUTES)
+							reg_doc.remarks = "Auto-applied: {0}th late arrival this month (more than {1} min after shift start).".format(issue.get("count"), cint(_hr_rule("late.arrival_grace", LATE_ARRIVAL_GRACE_MINUTES, employee.name)))
 							reg_doc.save(ignore_permissions=True)
 							_sync_attendance_for_regularization_decision(reg_doc, "Half Day", False, False)
 						continue
@@ -1606,10 +1758,24 @@ def get_attendance_history(from_date=None, to_date=None, limit=500):
 	attendance = frappe.get_list(
 		"Attendance",
 		filters={"employee": employee.name, "attendance_date": ["between", [from_date, to_date]]},
-		fields=["name", "attendance_date", "status", "working_hours", "shift", "late_entry", "early_exit"],
+		fields=["name", "attendance_date", "status", "working_hours", "shift", "late_entry", "early_exit", "in_time", "out_time"],
 		order_by="attendance_date desc",
 		ignore_permissions=True,
 	)
+	# Show the REAL time between IN and OUT (lunch / break is NOT cut from what the employee sees: 9:00 -> 18:04 = 9h 4m).
+	# Attendance.working_hours (net of the shift's break) stays untouched for the Full / Half Day rules; the net value is
+	# still sent as working_hours_net.
+	for a in attendance:
+		a["working_hours_net"] = a.get("working_hours")
+		try:
+			if a.get("in_time") and a.get("out_time"):
+				t1 = get_datetime(a["in_time"]).replace(second=0, microsecond=0)
+				t2 = get_datetime(a["out_time"]).replace(second=0, microsecond=0)
+				mins = int((t2 - t1).total_seconds() // 60)
+				if mins > 0:
+					a["working_hours"] = "{0}h {1}m".format(mins // 60, mins % 60)
+		except Exception:
+			pass
 	# A day marked Present/Half Day/Absent via a regularization decision looks
 	# identical to a normal day otherwise - attach the ORIGINAL issue (Missing Mark
 	# Out, Late Coming, ...) so the app can show e.g. "Present (Missing Mark Out)"
@@ -1727,6 +1893,21 @@ def get_attendance_calendar(employee=None, month=None):
 			return None
 		return "{0}h {1:02d}m".format(minutes // 60, minutes % 60) if minutes > 0 else None
 
+	def worked_label(a, p):
+		# Show the real time between IN and OUT (what the employee sees: 10:00 -> 18:02 = 8h 02m). The break deduction stays inside
+		# Attendance.working_hours for the Full/Half Day rules; it is just not what the calendar shows as "Worked".
+		try:
+			t_in = a.in_time or (p["in"] if p else None)
+			t_out = a.out_time or (p["out"] if p else None)
+			if t_in and t_out:
+				a1, b1 = get_datetime(t_in).replace(second=0, microsecond=0), get_datetime(t_out).replace(second=0, microsecond=0)
+				minutes = int((b1 - a1).total_seconds() // 60)
+				if minutes > 0:
+					return "{0}h {1:02d}m".format(minutes // 60, minutes % 60)
+		except Exception:
+			pass
+		return hours_label(a.working_hours)
+
 	days, counts = [], {"present": 0, "absent": 0, "half_day": 0, "leave": 0, "holiday": 0, "pending": 0, "no_record": 0}
 	d = first
 	while d <= last:
@@ -1738,7 +1919,7 @@ def get_attendance_calendar(employee=None, month=None):
 			row["status"] = _CAL_ATT_STATUS.get(a.status, "present")
 			row.update({
 				"in": hm(a.in_time) or (hm(p["in"]) if p else None), "out": hm(a.out_time) or (hm(p["out"]) if p else None),
-				"hours": hours_label(a.working_hours), "late": int(a.late_entry or 0), "early": int(a.early_exit or 0),
+				"hours": worked_label(a, p), "late": int(a.late_entry or 0), "early": int(a.early_exit or 0),
 				"issue": issue_by_att.get(a.name), "leave_type": a.leave_type, "shift": a.shift,
 			})
 			if manual_ready and a.get("jew_manual_by"):
@@ -1778,10 +1959,301 @@ def get_attendance_calendar(employee=None, month=None):
 			counts[row["status"]] += 1
 		days.append(row)
 		d = _add_days(d, 1)
+	if _np26_on() and _np26_nhd_eligible(emp.name):
+		nh = _np26_national_holidays(first, last)
+		for r in days:
+			if getdate(r["date"]) in nh:
+				r["nhd_holiday"] = nh[getdate(r["date"])]
+				if r["status"] in ("present", "half_day"):
+					r["nhd"] = True
+					r["label"] = "National Holiday Duty"
 	return _ok({
 		"employee": emp.name, "employee_name": emp.get("employee_name") or emp.name, "month": str(first)[:7], "today": str(cur),
-		"is_self": bool(own and own.name == emp.name), "can_change": can_change, "days": days, "summary": counts,
+		"is_self": bool(own and own.name == emp.name), "can_change": can_change, "two_day_absent": bool(_np26_on() and can_change), "days": days, "summary": counts,
 	})
+
+
+# ---- NP2 / 6J attendance & payroll rules (all of it is OFF unless the site has "jew_np2_6j_rules": 1 in site_config) ----
+NP26_POLICY_SHIFT = "NP2-6J Office"
+# Site-staff shifts (all sites): a full day's net working hours => Present even when leaving before shift end / the early-going grace.
+SITE_HOURS_DONE_SHIFTS = ("NP2-6J Office", "Site Time")
+NP26_PROJECTS = ("MPJNM - NP - II", "MPUSIP - 6J")
+
+
+def _np26_on():
+	return bool(cint(_hr_rule("proj.np26", frappe.conf.get("jew_np2_6j_rules"))))
+
+
+def _np26_project_employees():
+	"""Active employees whose user holds a Site Project permission on NP2 or 6J."""
+	users = frappe.get_all("User Permission", filters={"allow": "Site Project", "for_value": ["in", list(NP26_PROJECTS)]}, pluck="user")
+	if not users:
+		return set()
+	return set(frappe.get_all("Employee", filters={"status": "Active", "user_id": ["in", sorted(set(users))]}, pluck="name"))
+
+
+def _np26_project_of(employee):
+	uid = frappe.db.get_value("Employee", employee, "user_id")
+	if not uid:
+		return ""
+	return frappe.db.get_value("User Permission", {"user": uid, "allow": "Site Project", "for_value": ["in", list(NP26_PROJECTS)]}, "for_value") or ""
+
+
+def _np26_is_site_employee(employee):
+	return _np26_on() and employee in _np26_project_employees()
+
+
+def _log_att_mod(employee, emp_doc, day, before, after, remark, notif_status, att_name):
+	"""Permanent, append-only audit entry for every manual attendance change (NP2/6J rules)."""
+	if not (_np26_on() or frappe.flags.get("att_mod_type") == "Sunday Rule") or not frappe.db.exists("DocType", "JEW Attendance Modification Log"):
+		return
+	try:
+		d = frappe.new_doc("JEW Attendance Modification Log")
+		d.employee = employee
+		d.employee_name = emp_doc.get("employee_name") or employee
+		d.project = _np26_project_of(employee)
+		d.attendance_date = day
+		d.previous_status = before
+		d.new_status = after
+		d.change_type = frappe.flags.get("att_mod_type") or ("Restore" if after == before else "Single Change")
+		d.modified_by_user = frappe.session.user
+		d.modified_by_name = _user_display_name(frappe.session.user)
+		d.modified_on = now_datetime()
+		d.remarks = remark
+		d.notification_status = notif_status
+		d.attendance = att_name
+		d.insert(ignore_permissions=True)
+		frappe.db.commit()
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "JEW HRMS attendance modification log failed")
+
+
+# ---- NP2 Tikamgarh special categories: National Holiday Duty (NHD) + 2x pay (flag-gated like the rest of the NP2/6J rules) ----
+NHD_KEYWORDS = ("pump operator", "valveman", "valve man", "guard", "dosing operator", "water supply")
+NHD_COMPONENT = "National Holiday Duty Payment - NP2 Tikamgarh"
+NP2_PROJECT = "MPJNM - NP - II"
+
+
+def _np26_national_holidays(from_date, to_date):
+	"""{date: description} of the declared (active) National Holidays in the range - kept apart from Sundays / other holidays."""
+	if not frappe.db.exists("DocType", "JEW National Holiday"):
+		return {}
+	rows = frappe.get_all("JEW National Holiday", filters={"is_active": 1, "holiday_date": ["between", [from_date, to_date]]}, fields=["holiday_date", "description"])
+	return {getdate(r.holiday_date): r.description for r in rows}
+
+
+def _np26_nhd_eligible(employee):
+	"""NP2 project + Tikamgarh site + one of the 5 categories (Pump Operator / Valveman / Guard / Dosing Operator / Water Supply)."""
+	if not _np26_on():
+		return False
+	e = frappe.db.get_value("Employee", employee, ["status", "designation", "branch", "user_id"], as_dict=True)
+	if not e or e.status != "Active" or not e.user_id:
+		return False
+	if not any(k in str(e.designation or "").lower() for k in NHD_KEYWORDS):
+		return False
+	if not frappe.db.exists("User Permission", {"user": e.user_id, "allow": "Site Project", "for_value": NP2_PROJECT}):
+		return False
+	if (e.branch or "") == "Tikamgarh":
+		return True
+	towns = frappe.get_all("Town At Project", filters={"town_name": "Tikamgarh"}, pluck="name")
+	return bool(towns and frappe.db.exists("User Permission", {"user": e.user_id, "allow": "Town At Project", "for_value": ["in", towns]}))
+
+
+def _np26_nhd_duty(employee, from_date, to_date):
+	"""[(date, weight, holiday name)] - an eligible employee's duty on National Holidays (Present = 1, Half Day = 0.5)."""
+	if not _np26_nhd_eligible(employee):
+		return []
+	hol = _np26_national_holidays(from_date, to_date)
+	if not hol:
+		return []
+	rows = frappe.get_all("Attendance", filters={"employee": employee, "docstatus": 1, "attendance_date": ["in", list(hol)], "status": ["in", ["Present", "Half Day", "Work From Home"]]}, fields=["attendance_date", "status"])
+	return sorted((getdate(r.attendance_date), 0.5 if r.status == "Half Day" else 1.0, hol[getdate(r.attendance_date)]) for r in rows)
+
+
+def _np26_nhd_amount(employee, from_date, to_date, daily_salary):
+	"""2x compensation for the day = the normal day's pay (a holiday is already a paid day in the monthly salary) + ONE more day's pay.
+	The separate payroll component therefore carries the additional 1 x daily salary per duty."""
+	duty = _np26_nhd_duty(employee, from_date, to_date)
+	days = sum(w for _d, w, _n in duty)
+	return duty, days, round(flt(daily_salary) * days, 2)
+
+
+def np26_flag_nhd(doc, method=None):
+	"""Attendance on_submit: tag attendance of an eligible employee on a National Holiday as National Holiday Duty."""
+	try:
+		if not _np26_on() or doc.status not in ("Present", "Half Day", "Work From Home"):
+			return
+		d = getdate(doc.attendance_date)
+		if d in _np26_national_holidays(d, d) and _np26_nhd_eligible(doc.employee) and frappe.get_meta("Attendance").has_field("jew_nhd"):
+			frappe.db.set_value("Attendance", doc.name, "jew_nhd", 1, update_modified=False)
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "JEW HRMS NHD flag failed")
+
+
+def _np26_add_nhd_to_slip(slip_name, employee, from_date, to_date, sim, working_days):
+	"""Add the separate "National Holiday Duty Payment" earning (+ a readable breakdown) to a freshly built Salary Slip."""
+	daily = (sum(flt(sim["earnings"].get(c, 0)) for c in ("Basic", "House Rent Allowance", "Special Allowance")) / working_days) if working_days else 0
+	duty, days, pay = _np26_nhd_amount(employee, from_date, to_date, daily)
+	if not pay:
+		return 0
+	comp = frappe.get_doc("Salary Component", NHD_COMPONENT)
+	row = frappe.get_doc({"doctype": "Salary Detail", "parent": slip_name, "parenttype": "Salary Slip", "parentfield": "earnings", "salary_component": NHD_COMPONENT, "abbr": comp.salary_component_abbr, "amount": pay, "default_amount": pay, "idx": 50})
+	row.name = frappe.generate_hash(length=10)
+	row.creation = row.modified = now_datetime()
+	row.owner = row.modified_by = frappe.session.user
+	row.db_insert()
+	vals = frappe.db.get_value("Salary Slip", slip_name, ["gross_pay", "net_pay"], as_dict=True)
+	upd = {"gross_pay": flt(vals.gross_pay) + pay, "net_pay": flt(vals.net_pay) + pay, "rounded_total": round(flt(vals.net_pay) + pay)}
+	if frappe.get_meta("Salary Slip").has_field("jew_nhd_details"):
+		upd["jew_nhd_details"] = ("National Holiday Duty - NP2 Tikamgarh | Dates: {0} | Duties: {1} | Applicable daily salary: Rs {2:,.2f} | Rate: 2x (day total) | "
+			"Holiday duty compensation: Rs {3:,.2f} = normal day pay Rs {4:,.2f} (already in salary) + additional Rs {5:,.2f} (this component)").format(
+			", ".join(formatdate(d, "dd-MMM-yyyy") + " (" + n + ")" for d, _w, n in duty), days, daily, 2 * daily * days, daily * days, pay)
+	frappe.db.set_value("Salary Slip", slip_name, upd, update_modified=False)
+	return pay
+
+
+# ---- Sunday attendance rule: every Sunday = Present by default (even without duty); 4 consecutive "absent" Sundays -> all 4 Absent.
+# OFF unless the site has "jew_sunday_default_present": 1 in site_config. Scope: app users (login + attendance in the last 60 days).
+# ---- Site staff get the "Sunday = working day" holiday list automatically. OFF unless site_config has "jew_site_sunday_holiday_list" = <Holiday List name>.
+# Applies to Active employees on a site shift (Site Time / NP2-6J Office): Holiday List Assignment (from jew_sunday_rule_from) + Employee.holiday_list.
+SITE_SUNDAY_SHIFTS = ("Site Time", "NP2-6J Office")
+
+
+def _site_sunday_assign(employee):
+	hl = frappe.conf.get("jew_site_sunday_holiday_list")
+	if not hl or not employee:
+		return False
+	emp = frappe.db.get_value("Employee", employee, ["status", "default_shift", "holiday_list"], as_dict=True)
+	if not emp or emp.status != "Active" or emp.default_shift not in SITE_SUNDAY_SHIFTS:
+		return False
+	if not frappe.db.exists("Holiday List Assignment", {"assigned_to": employee, "holiday_list": hl, "docstatus": 1}):
+		d = frappe.get_doc({"doctype": "Holiday List Assignment", "applicable_for": "Employee", "assigned_to": employee, "holiday_list": hl,
+		                    "from_date": _hr_rule("sun.from", frappe.conf.get("jew_sunday_rule_from")) or "2026-11-22"})
+		d.insert(ignore_permissions=True)
+		d.submit()
+	if emp.holiday_list != hl:
+		frappe.db.set_value("Employee", employee, "holiday_list", hl, update_modified=False)
+	return True
+
+
+def site_sunday_assign_on_update(doc, method=None):
+	"""Employee on_update: a (new) site employee gets the site Sunday holiday list at once. Never blocks saving the employee."""
+	try:
+		_site_sunday_assign(doc.name)
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "JEW HRMS site Sunday holiday list auto-assign failed")
+
+
+def run_site_sunday_assign_missing():
+	"""Daily safety net (covers shifts set by bulk update, which skips the Employee hook)."""
+	hl = frappe.conf.get("jew_site_sunday_holiday_list")
+	if not hl:
+		return {"skipped": "off"}
+	done = 0
+	for e in frappe.get_all("Employee", filters={"status": "Active", "default_shift": ["in", list(SITE_SUNDAY_SHIFTS)]}, pluck="name"):
+		try:
+			if not frappe.db.exists("Holiday List Assignment", {"assigned_to": e, "holiday_list": hl, "docstatus": 1}) or frappe.db.get_value("Employee", e, "holiday_list") != hl:
+				if _site_sunday_assign(e):
+					done += 1
+		except Exception:
+			frappe.log_error(frappe.get_traceback(), "JEW HRMS site Sunday holiday list daily assign failed")
+	frappe.db.commit()
+	return {"assigned": done}
+
+
+def _sunday_rule_on():
+	return bool(cint(_hr_rule("sun.default", frappe.conf.get("jew_sunday_default_present"))))
+
+
+def _sunday_scope():
+	emps = frappe.get_all("Employee", filters={"status": "Active", "user_id": ["is", "set"]}, fields=["name", "company", "date_of_joining"])
+	if not emps:
+		return []
+	used = set(frappe.get_all("Attendance", filters={"docstatus": 1, "attendance_date": [">=", add_days(today(), -60)], "employee": ["in", [e.name for e in emps]]}, pluck="employee"))
+	return [e for e in emps if e.name in used]
+
+
+def _past_sundays(days_back=14):
+	t = getdate(today())
+	frm = getdate(_hr_rule("sun.from", frappe.conf.get("jew_sunday_rule_from")) or "2000-01-01")   # the rule only covers Sundays from this date on (never rewrites history)
+	return [add_days(t, -i) for i in range(1, days_back + 1) if add_days(t, -i).weekday() == 6 and add_days(t, -i) >= frm]
+
+
+def run_sunday_default_present(days_back=None):
+	"""Daily: for every past Sunday (never today - a punch may still come) give each in-scope employee a Present attendance
+	if the day has none (no attendance, no approved leave, not before joining). Idempotent."""
+	if not _sunday_rule_on():
+		return {"skipped": "rule off"}
+	has_flag = frappe.get_meta("Attendance").has_field("jew_sunday_auto")
+	made = 0
+	scope = _sunday_scope()
+	for d in _past_sundays(cint(days_back) or cint(_hr_rule("sun.lookback", 14)) or 14):
+		for e in scope:
+			if e.date_of_joining and getdate(e.date_of_joining) > d:
+				continue
+			if frappe.db.exists("Attendance", {"employee": e.name, "attendance_date": d, "docstatus": ["<", 2]}):
+				continue
+			if frappe.db.exists("Leave Application", {"employee": e.name, "docstatus": 1, "from_date": ["<=", d], "to_date": [">=", d]}):
+				continue
+			try:
+				a = frappe.new_doc("Attendance")
+				a.employee = e.name
+				a.company = e.company
+				a.attendance_date = d
+				a.status = "Present"
+				if has_flag:
+					a.jew_sunday_auto = 1
+				a.insert(ignore_permissions=True)
+				a.submit()
+				made += 1
+			except Exception:
+				frappe.log_error(frappe.get_traceback(), "JEW HRMS Sunday default Present failed")
+	frappe.db.commit()
+	return {"created": made}
+
+
+def run_sunday_four_absent_rule():
+	"""Daily: a Sunday counts as 'absent' when it is only the automatic Sunday record AND the Saturday or the Monday around it
+	is Absent. Four consecutive such Sundays (Monday already over) -> all four Sundays are marked Absent (audit log + notice)."""
+	if not _sunday_rule_on():
+		return {"skipped": "rule off"}
+	t = getdate(today())
+	suns = sorted(d for d in _past_sundays(60) if add_days(d, 1) < t)[-4:]
+	if len(suns) < 4 or any((suns[i + 1] - suns[i]).days != 7 for i in range(3)):
+		return {"skipped": "need 4 consecutive finished Sundays"}
+	done = []
+	for e in _sunday_scope():
+		rows = {}
+		ok = True
+		for s in suns:
+			a = frappe.db.get_value("Attendance", {"employee": e.name, "attendance_date": s, "docstatus": 1}, ["name", "status", "jew_sunday_auto"], as_dict=True)
+			if not a or not a.jew_sunday_auto:
+				ok = False
+				break
+			around = frappe.get_all("Attendance", filters={"employee": e.name, "docstatus": 1, "attendance_date": ["in", [add_days(s, -1), add_days(s, 1)]], "status": "Absent"}, pluck="name")
+			# "both" (default, safe): Saturday AND Monday absent; "any": Saturday OR Monday absent (flags far more people)
+			if len(around) < (1 if str(_hr_rule("sun.mode", frappe.conf.get("jew_sunday_absent_mode")) or "").lower() == "any" else 2):
+				ok = False
+				break
+			rows[s] = a
+		if not ok:
+			continue
+		changed = [s for s in suns if rows[s].status != "Absent"]
+		if not changed:
+			continue
+		frappe.flags.att_mod_type = "Sunday Rule"
+		try:
+			emp_doc = frappe.get_doc("Employee", e.name)
+			for s in changed:
+				frappe.db.set_value("Attendance", rows[s].name, "status", "Absent", update_modified=False)
+				_log_att_mod(e.name, emp_doc, s, "Present", "Absent", "Absent on 4 consecutive Sundays (Sunday rule)", "Sent", rows[s].name)
+			_safe_insert_notification(e.name, "Sunday attendance changed", "Your Sunday attendance for {0} was changed from Present to Absent: absent on 4 consecutive Sundays (Sunday rule).".format(", ".join(formatdate(s, "dd-MMM") for s in changed)), "Warning", "Attendance", rows[changed[0]].name)
+			done.append((e.name, [str(s) for s in changed]))
+		finally:
+			frappe.flags.att_mod_type = None
+	frappe.db.commit()
+	return {"employees": done}
+
 
 
 def _attendance_view_all(user=None):
@@ -1820,6 +2292,9 @@ def _attendance_team_names(user=None):
 				if em and str(em).lower() not in seen_emails:
 					seen_emails.add(str(em).lower())
 					frontier.add(str(em).lower())
+	# NP2/6J rules: named attendance editors (Bharat Jha) cover the whole NP2 + 6J project, not just their team tree
+	if _np26_on() and str(u).lower() in {str(x).lower() for x in (_hr_rule("appr.project_editors", frappe.conf.get("jew_project_attendance_editors")) or [])}:
+		names |= _np26_project_employees()
 	return names
 
 
@@ -1977,9 +2452,34 @@ def change_employee_attendance(employee=None, date=None, status=None, remark=Non
 		_safe_insert_notification(employee, "Attendance changed: {0}".format(pretty), msg, "Warning", "Attendance", name)
 		recipients = [r for r in [_applicant_email(emp_doc)] + list(_hr_emails() or []) if r and r != frappe.session.user]
 		_desk_bell_notify(recipients, att_doc, msg)
+		notif_status = "Sent"
 	except Exception:
+		notif_status = "Failed"
 		frappe.log_error(frappe.get_traceback(), "JEW HRMS manual attendance change notification failed")
+	_log_att_mod(employee, emp_doc, day, before, new_status, remark, notif_status, name)
 	return _ok({"attendance": name, "employee": employee, "date": str(day), "status": new_status}, "Attendance updated")
+
+
+@frappe.whitelist()
+def mark_employee_absent_two_days(employee=None, date=None, remark=None):
+	"""Mark an employee Absent for TWO consecutive days (the given date and the next one) - each day goes through the same
+	checks, notification and audit logging as a single change; the audit rows are tagged "2 Days Absent"."""
+	_require_login()
+	try:
+		d1 = getdate(date)
+	except Exception:
+		return _fail("A valid date is required.", "validation_error")
+	results = []
+	frappe.flags.att_mod_type = "2 Days Absent"
+	try:
+		for d in (d1, add_days(d1, 1)):
+			r = change_employee_attendance(employee=employee, date=str(d), status="Absent", remark=remark)
+			results.append({"date": str(d), "ok": bool(r.get("ok")), "message": r.get("message")})
+	finally:
+		frappe.flags.att_mod_type = None
+	if all(r["ok"] for r in results):
+		return _ok({"days": results}, "2 days marked Absent")
+	return _fail("; ".join("{0}: {1}".format(r["date"], r["message"]) for r in results if not r["ok"]), "validation_error", {"days": results})
 
 
 @frappe.whitelist()
@@ -2122,9 +2622,9 @@ def assign_employee_location(employee=None, location=None, radius_meter=None):
 def remove_employee_location(assignment=None, employee=None, location=None):
 	_require_login()
 	name = assignment or frappe.db.get_value("JEW Employee Location Assignment", {"employee": employee, "location": location}, "name")
-	if not name:
+	if not name or not frappe.db.exists("JEW Employee Location Assignment", name):
 		return _fail("Assignment is required.", "validation_error")
-	target_emp = employee or frappe.db.get_value("JEW Employee Location Assignment", name, "employee")
+	target_emp = frappe.db.get_value("JEW Employee Location Assignment", name, "employee")   # always the assignment's own employee
 	if not _can_manage_employee(target_emp):
 		return _fail("You do not have permission for this employee.", "permission_denied")
 	frappe.db.set_value("JEW Employee Location Assignment", name, "is_active", 0)
@@ -2134,8 +2634,41 @@ def remove_employee_location(assignment=None, employee=None, location=None):
 
 @frappe.whitelist()
 def get_employee_locations(employee=None):
+	if employee and frappe.db.exists("Employee", employee) and _can_manage_employee(employee):
+		return _ok({"employee": employee, "locations": _assigned_locations(employee)})   # admin / HOD for his own staff
 	doc = _require_employee(employee) if employee else _get_current_employee()
 	return _ok({"employee": doc.name, "locations": _assigned_locations(doc.name)})
+
+
+@frappe.whitelist()
+def get_staff_locations():
+	"""Locations screen list: every active employee this user may manage (HOD: only his own staff) with the names of
+	the locations assigned to him - so a location can be seen and removed without opening each employee one by one."""
+	_require_login()
+	if not (_can_access_admin() or _is_any_dept_head()):
+		return _fail("You do not have permission.", "permission_denied")
+	scope = _hod_scope()
+	if _can_access_admin() and scope is None:
+		names = None
+	elif scope is not None:
+		names = sorted(scope)
+	else:
+		names = sorted(set(_dept_head_team()) | {e.name for e in [_get_employee_for_user()] if e})
+	filters = {"status": "Active"}
+	if names is not None:
+		filters["name"] = ["in", names or ["__none__"]]
+	emps = frappe.get_all("Employee", filters=filters, fields=["name", "employee_name", "designation", "department", "custom_project"], order_by="employee_name asc", limit_page_length=0)
+	ids = [e.name for e in emps]
+	projects = {p.name: p.project_name for p in frappe.get_all("Project", fields=["name", "project_name"])}
+	locs = {l.name: l for l in frappe.get_all("JEW Attendance Location", filters={"is_active": 1}, fields=["name", "location_name", "default_radius_meter"], limit_page_length=0)}
+	by_emp = {}
+	for a in frappe.get_all("JEW Employee Location Assignment", filters={"is_active": 1, "employee": ["in", ids or ["__none__"]]}, fields=["name", "employee", "location", "radius_meter"], limit_page_length=0):
+		l = locs.get(a.location)
+		if l:
+			by_emp.setdefault(a.employee, []).append({"assignment": a.name, "name": l.name, "location_name": l.location_name or l.name, "radius_meter": a.radius_meter or l.default_radius_meter or 100})
+	rows = [{"employee": e.name, "employee_name": e.employee_name or e.name, "designation": e.designation or "", "department": e.department or "",
+		"project": projects.get(e.custom_project, e.custom_project or ""), "locations": sorted(by_emp.get(e.name, []), key=lambda x: x["location_name"])} for e in emps]
+	return _ok({"staff": rows, "count": len(rows), "with_location": sum(1 for r in rows if r["locations"])})
 
 
 def _desk_allowed_leave_types():
@@ -2161,6 +2694,43 @@ def _desk_allowed_leave_types():
 		return None
 
 
+# ---- Pending leave counts against the balance at once (OFF unless site_config has "jew_pending_leave_counts": 1).
+# A leave that has been applied for but is still waiting for approval (Dept Head / MD / HR) already reduces the shown CL / PL balance and
+# blocks further applications beyond it. Cancel / reject -> it is no longer pending -> the same days come back. Approved leave is deducted by
+# HRMS itself (leave ledger), so nothing is ever deducted twice.
+def _pending_leave_counts_on():
+	return bool(cint(_hr_rule("leave.pending", frappe.conf.get("jew_pending_leave_counts"))))
+
+
+def _pending_leave_days(employee, leave_type, period_from, period_to, exclude_name=None):
+	filters = {"employee": employee, "leave_type": leave_type, "docstatus": 0, "from_date": ["between", [period_from, period_to]],
+	           "jew_hrms_approval_status": ["in", [APPROVAL_STATUSES["pending_dept_head"], APPROVAL_STATUSES["pending_md"], APPROVAL_STATUSES["pending_hr"], APPROVAL_STATUSES["pending_admin"]]]}
+	if exclude_name:
+		filters["name"] = ["!=", exclude_name]
+	return sum(flt(r.total_leave_days) for r in frappe.get_all("Leave Application", filters=filters, fields=["total_leave_days"]))
+
+
+def validate_leave_application_pending_balance(doc, method=None):
+	"""Leave Application validate hook: a NEW (or re-dated) request may not exceed the balance left after the employee's other still-pending
+	requests of the same leave type are counted."""
+	if not _pending_leave_counts_on() or doc.docstatus != 0 or not (doc.get("employee") and doc.get("leave_type") and doc.get("from_date") and doc.get("to_date")):
+		return
+	if not doc.is_new() and not any(doc.has_value_changed(f) for f in ("leave_type", "from_date", "to_date", "half_day")):
+		return
+	lt = frappe.db.get_value("Leave Type", doc.leave_type, ["is_lwp", "allow_negative"], as_dict=True) or frappe._dict()
+	if lt.get("is_lwp") or lt.get("allow_negative"):
+		return
+	from hrms.hr.doctype.leave_application.leave_application import get_leave_balance_on
+	bal = get_leave_balance_on(doc.employee, doc.leave_type, doc.from_date, doc.to_date, consider_all_leaves_in_the_allocation_period=True, for_consumption=True)
+	left = flt((bal or {}).get("leave_balance_for_consumption"))
+	alloc = frappe.get_all("Leave Allocation", filters={"employee": doc.employee, "leave_type": doc.leave_type, "docstatus": 1, "from_date": ["<=", doc.from_date], "to_date": [">=", doc.from_date]}, fields=["from_date", "to_date"], limit=1)
+	if not alloc:
+		return
+	pending = _pending_leave_days(doc.employee, doc.leave_type, alloc[0].from_date, alloc[0].to_date, exclude_name=None if doc.is_new() else doc.name)
+	if pending and left - pending < flt(doc.total_leave_days):
+		frappe.throw(_("Insufficient leave balance for {0}: {1} day(s) left after counting {2} day(s) you have already applied for and are waiting for approval.").format(doc.leave_type, max(left - pending, 0), pending))
+
+
 def _employee_selectable_leave_types(employee):
 	"""Leave Types an employee can pick, mirroring the Desk Leave Application's
 	leave_type link field (restricted to the Desk's link_filters when configured).
@@ -2180,12 +2750,13 @@ def _employee_selectable_leave_types(employee):
 	allocations = frappe.get_list(
 		"Leave Allocation",
 		filters={"employee": employee, "docstatus": 1, "from_date": ["<=", day], "to_date": [">=", day]},
-		fields=["leave_type", "total_leaves_allocated"],
+		fields=["leave_type", "total_leaves_allocated", "from_date", "to_date"],
 		ignore_permissions=True,
 	)
-	alloc_totals = {}
+	alloc_totals, alloc_period = {}, {}
 	for a in allocations:
 		alloc_totals[a.leave_type] = flt(alloc_totals.get(a.leave_type, 0)) + flt(a.total_leaves_allocated)
+		alloc_period[a.leave_type] = (a.from_date, a.to_date)
 	balances = []
 	selectable = []
 	for t in frappe.get_all("Leave Type", fields=["name", "leave_type_name", "is_lwp"], order_by="name asc"):
@@ -2204,10 +2775,17 @@ def _employee_selectable_leave_types(employee):
 			balance = allocated
 			if get_leave_balance_on:
 				try:
-					balance = flt(get_leave_balance_on(employee, lt, day))
+					if _pending_leave_counts_on():   # count approved leaves dated later in the year too, so a leave reduces the balance as soon as it is booked
+						balance = flt(get_leave_balance_on(employee, lt, day, consider_all_leaves_in_the_allocation_period=True))
+					else:
+						balance = flt(get_leave_balance_on(employee, lt, day))
 				except Exception:
 					balance = allocated
-			balances.append({"leave_type": lt, "leave_type_name": lt_name, "total_leaves_allocated": allocated, "unused_leaves": balance, "balance": balance})
+			pending_days = 0.0
+			if _pending_leave_counts_on() and not is_lwp:
+				pending_days = _pending_leave_days(employee, lt, alloc_period[lt][0], alloc_period[lt][1])
+				balance = flt(balance) - pending_days
+			balances.append({"leave_type": lt, "leave_type_name": lt_name, "total_leaves_allocated": allocated, "unused_leaves": balance, "balance": balance, "pending": pending_days})
 		selectable.append({
 			"leave_type": lt, "leave_type_name": lt_name, "is_lwp": is_lwp,
 			"allocated": allocated, "balance": balance,
@@ -2224,8 +2802,15 @@ def _employee_selectable_leave_types(employee):
 def get_leave_dashboard():
 	employee = _get_current_employee()
 	balances, selectable = _employee_selectable_leave_types(employee.name)
+	hide_bal = _np26_is_site_employee(employee.name)
+	if hide_bal:
+		balances = []
+		for s in selectable:
+			s["balance"] = None
+			s["allocated"] = None
+			s["hide_balance"] = True
 	recent = get_my_leaves(limit=5).get("leaves", [])
-	return _ok({"balances": balances, "selectable_types": selectable, "recent": recent})
+	return _ok({"balances": balances, "selectable_types": selectable, "recent": recent, "hide_balance": hide_bal})
 
 
 @frappe.whitelist()
@@ -2313,6 +2898,7 @@ def _check_casual_monthly_cap(employee, leave_type, from_dt, to_dt, is_half_day,
 	_fail(...) dict if the cap would be exceeded, else None."""
 	if str(leave_type) not in CASUAL_LEAVE_TYPES:
 		return None
+	cap = flt(_hr_rule("leave.cl_cap", CASUAL_LEAVE_MONTHLY_CAP, employee))
 	this_days = 0.5 if is_half_day else (date_diff(to_dt, from_dt) + 1)
 	mstart = frappe.utils.get_first_day(from_dt)
 	mend = frappe.utils.get_last_day(from_dt)
@@ -2333,10 +2919,10 @@ def _check_casual_monthly_cap(employee, leave_type, from_dt, to_dt, is_half_day,
 			used += 0.5
 		else:
 			used += (date_diff(r.to_date, r.from_date) + 1)
-	if used + this_days > CASUAL_LEAVE_MONTHLY_CAP:
+	if used + this_days > cap:
 		return _fail(
 			"Casual Leave is limited to {0} days per month. You already have {1} day(s) of Casual Leave this month; this {2}-day request would exceed that.".format(
-				CASUAL_LEAVE_MONTHLY_CAP, (int(used) if used == int(used) else used), (int(this_days) if this_days == int(this_days) else this_days)),
+				_num_text(cap), (int(used) if used == int(used) else used), (int(this_days) if this_days == int(this_days) else this_days)),
 			"casual_monthly_cap_exceeded")
 	return None
 
@@ -2479,7 +3065,7 @@ def _send_leave_apply_mail(doc, employee_doc):
 			fr=_fmt_dmy(doc.from_date), to=_fmt_dmy(doc.to_date),
 			days=days, reason=frappe.utils.escape_html(doc.get("description") or "-"), link=link,
 		)
-		frappe.sendmail(recipients=recipients, subject=subject, message=message,
+		frappe.sendmail(recipients=recipients, subject=subject, message=message, sender=_hrms_sender_email(),
 		                reference_doctype="Leave Application", reference_name=doc.name)
 	except Exception:
 		frappe.log_error(frappe.get_traceback(), "JEW HRMS leave apply mail failed")
@@ -2526,6 +3112,29 @@ def _approver_is_md_like(user):
 	return bool(uemail) and uemail in emails
 
 
+# SOLE APPROVER: site_config "jew_sole_approver" = {"HR-EMP-xxxxx": "approver@email"}. Every request of such an employee (leave, late/early,
+# on duty, regularization) is decided by that ONE person and his decision is final - no MD / HR stage. Empty config = no effect.
+def _sole_approver(employee, name=None):
+	if name and str(name) in [str(x) for x in (frappe.conf.get("jew_sole_approver_legacy") or [])]:
+		return None   # request already pending before the rule started: stays on its old route
+	m = _hr_rule("appr.sole", frappe.conf.get("jew_sole_approver")) or {}
+	v = m.get(employee) if isinstance(m, dict) and employee else None
+	return str(v).strip().lower() if v else None
+
+
+def _is_sole_approver_user(employee, user=None, name=None):
+	sole = _sole_approver(employee, name)
+	if not sole:
+		return False
+	u = str(user or frappe.session.user).lower()
+	return u == sole or str(frappe.db.get_value("User", user or frappe.session.user, "email") or "").lower() == sole
+
+
+def _sole_visible(employee, user=None, name=None):
+	"""True unless the employee has a sole approver and `user` is not that person."""
+	return (not _sole_approver(employee, name)) or _is_sole_approver_user(employee, user, name)
+
+
 def _initial_leave_stage(employee_doc, from_date=None):
 	"""(status, level) for a brand-new leave: Department Head unless the employee
 	reports direct to owner or has no dept head configured (then straight to MD).
@@ -2540,6 +3149,8 @@ def _initial_leave_stage(employee_doc, from_date=None):
 	'Department Head', once as 'MD') for the exact same leave before it reached
 	HR. Treated exactly like custom_reports_direct_to_owner: straight to a single
 	MD stage, which already auto-advances straight to HR once approved."""
+	if _sole_approver(employee_doc.name):
+		return APPROVAL_STATUSES["pending_dept_head"], LEAVE_LEVELS["dept_head"]
 	dept_head_email = _employee_dept_head_email(employee_doc)
 	if from_date and getdate(from_date) <= getdate(today()):
 		# Same-day / backdated: Department Head approves first, then straight to HR
@@ -2587,8 +3198,10 @@ def _applicant_email(employee_doc):
 	return None
 
 
-def _stage_approver_emails(status, employee_doc):
+def _stage_approver_emails(status, employee_doc, name=None):
 	"""The single next-approver recipient list for a pending status."""
+	if employee_doc and _sole_approver(employee_doc.name, name) and status in (APPROVAL_STATUSES["pending_dept_head"], APPROVAL_STATUSES["pending_md"], APPROVAL_STATUSES["pending_hr"], APPROVAL_STATUSES["pending_admin"]):
+		return [_sole_approver(employee_doc.name, name)]
 	if status == APPROVAL_STATUSES["pending_dept_head"]:
 		e = _employee_dept_head_email(employee_doc)
 		return [e] if e else _md_emails()
@@ -2617,7 +3230,7 @@ def _can_manage_employee(employee, user=None):
 	stay admin/dept-head controlled."""
 	u = user or frappe.session.user
 	if _can_access_admin(u):
-		return True
+		return (not employee) or _in_hod_scope(employee, u)   # an HOD with the Admin role: only his own staff
 	if not employee:
 		return False
 	if _is_any_dept_head(u):
@@ -2657,9 +3270,11 @@ def _stage_user_for_role(role):
 	return None
 
 
-def _stage_approver_user(status, employee_doc):
+def _stage_approver_user(status, employee_doc, name=None):
 	"""The single approver USER for a pending stage (dept head = configured email;
 	MD = JEW HRMS Owner holder; HR = JEW HRMS HR holder)."""
+	if employee_doc and _sole_approver(employee_doc.name, name) and status in (APPROVAL_STATUSES["pending_dept_head"], APPROVAL_STATUSES["pending_md"], APPROVAL_STATUSES["pending_hr"], APPROVAL_STATUSES["pending_admin"]):
+		return _sole_approver(employee_doc.name, name)
 	if status == APPROVAL_STATUSES["pending_dept_head"]:
 		return _employee_dept_head_email(employee_doc)
 	if status == APPROVAL_STATUSES["pending_md"]:
@@ -2678,7 +3293,7 @@ def _generate_email_action_token(doc, user):
 		"email_action_token": token,
 		"email_action_token_user": user or "",
 		"email_action_token_stage": doc.get("jew_hrms_approval_status"),
-		"email_action_token_expiry": add_to_date(now_datetime(), days=EMAIL_ACTION_TOKEN_VALIDITY_DAYS),
+		"email_action_token_expiry": add_to_date(now_datetime(), days=cint(_hr_rule("appr.link", EMAIL_ACTION_TOKEN_VALIDITY_DAYS))),
 	}, update_modified=False)
 	return token
 
@@ -2705,7 +3320,7 @@ def _validate_email_action_token(token, action):
 	return doc, None
 
 
-def _recent_leave_days_count(employee, before_date, window_days=15, exclude_name=None):
+def _recent_leave_days_count(employee, before_date, window_days=15, exclude_name=None, after=False):
 	"""Total APPROVED leave days this employee took in the `window_days` days
 	immediately before `before_date` (the 15 days strictly before the new
 	application's start date - `before_date` itself is not counted). Shown to
@@ -2714,18 +3329,20 @@ def _recent_leave_days_count(employee, before_date, window_days=15, exclude_name
 	Overlap with the window is computed per-day, not just "any overlap counts",
 	so a leave that only partly falls inside the window is counted correctly."""
 	before_date = getdate(before_date)
-	window_start = before_date - timedelta(days=window_days)
-	window_end = before_date - timedelta(days=1)
+	if after:   # same figure for the `window_days` days AFTER the reference date (approved leaves already booked ahead)
+		window_start = before_date + timedelta(days=1)
+		window_end = before_date + timedelta(days=window_days)
+	else:
+		window_start = before_date - timedelta(days=window_days)
+		window_end = before_date - timedelta(days=1)
 	if window_end < window_start:
 		return 0
-	rows = frappe.get_all(
-		"Leave Application",
-		filters={
-			"employee": employee, "docstatus": 1, "status": "Approved",
-			"from_date": ["<=", window_end], "to_date": [">=", window_start],
-		},
-		fields=["name", "from_date", "to_date", "half_day", "half_day_date"],
-	)
+	span = {"from_date": ["<=", window_end], "to_date": [">=", window_start]}
+	fields = ["name", "from_date", "to_date", "half_day", "half_day_date"]
+	rows = frappe.get_all("Leave Application", filters=dict(span, employee=employee, docstatus=1, status="Approved"), fields=fields)
+	# leaves still waiting for approval at any stage (Dept Head / MD / HR) count too - they are leave the employee has already asked for
+	rows += frappe.get_all("Leave Application", filters=dict(span, employee=employee, docstatus=0, jew_hrms_approval_status=["in", [
+		APPROVAL_STATUSES["pending_dept_head"], APPROVAL_STATUSES["pending_md"], APPROVAL_STATUSES["pending_hr"], APPROVAL_STATUSES["pending_admin"]]]), fields=fields)
 	total = 0.0
 	for r in rows:
 		if exclude_name and r.name == exclude_name:
@@ -2749,7 +3366,14 @@ def _leave_email_context(doc, employee_doc):
 	else:
 		total_days = doc.get("total_leave_days") or (frappe.utils.date_diff(doc.to_date, doc.from_date) + 1)
 	dh_email = _employee_dept_head_email(employee_doc)
+	# Name of whoever ACTUALLY approved a stage (not just the configured Department Head), so the next
+	# approver's mail says exactly who has already approved it.
+	dh_by_name = _user_display_name(doc.get("dept_head_approved_by")) if doc.get("dept_head_approved_by") else (_user_display_name(dh_email) if dh_email else "-")
+	md_by_name = _user_display_name(doc.get("owner_approved_by")) if doc.get("owner_approved_by") else _user_display_name(_stage_user_for_role("JEW HRMS Owner"))
 	return {
+		"dept_head_approved_by_name": dh_by_name,
+		"md_approved_by_name": md_by_name,
+		"dept_head_remarks": doc.get("dept_head_approval_remarks") or "",
 		"employee_name": employee_doc.employee_name or employee_doc.name,
 		"employee_id": employee_doc.name,
 		"department": employee_doc.get("department") or "-",
@@ -2778,21 +3402,22 @@ def _leave_email_context(doc, employee_doc):
 			else ""
 		),
 		"hr_approved_text": (
-			"approved by the Department Head and Managing Director"
+			"approved by the Department Head ({0}) and the Managing Director ({1})".format(dh_by_name, md_by_name)
 			if doc.get("dept_head_approved_by") and doc.get("owner_approved_by")
 			else "approved by the Managing Director (the employee's Department Head is also the MD, so a single approval was enough)"
 			if doc.get("owner_approved_by")
-			else "approved by the Department Head (a separate MD approval was not required)"
+			else "approved by the Department Head ({0}) (a separate MD approval was not required)".format(dh_by_name)
 			if doc.get("dept_head_approved_by")
 			else "approved"
 		),
 		"md_intro": (
-			"has been approved by the Department Head and is now awaiting your approval"
+			"has been approved by the Department Head ({0}) and is now awaiting your approval".format(dh_by_name)
 			if doc.get("dept_head_approved_by")
 			else "has been submitted. The employee's Department Head is also an MD (or the employee reports directly to the MD), "
 			     "so there is no separate Department Head approval - it is now awaiting your approval"
 		),
 		"recent_leave_count": _recent_leave_days_count(employee_doc.name, doc.creation, exclude_name=doc.name),
+		"recent_leave_after_count": _recent_leave_days_count(employee_doc.name, doc.creation, exclude_name=doc.name, after=True),
 		"recent_leave_window_date": _fmt_dmy(doc.creation),
 	}
 
@@ -2808,7 +3433,7 @@ def _hrms_sender_email():
 	return frappe.db.get_value("Email Account", "HRMS", "email_id", cache=True)
 
 
-def _send_template_email(recipients, template_name, ctx, doc, attachments=None):
+def _send_template_email(recipients, template_name, ctx, doc, attachments=None, subject_prefix="", banner_html=""):
 	"""Render an Email Template by name with ctx and send it, tagged against whatever
 	doctype `doc` actually is (Leave Application, JEW Late Early Application, ...).
 	`attachments`, when given, is passed straight through to frappe.sendmail (e.g.
@@ -2821,8 +3446,8 @@ def _send_template_email(recipients, template_name, ctx, doc, attachments=None):
 		tmpl = frappe.db.get_value("Email Template", template_name, ["subject", "response"], as_dict=True)
 		if not tmpl:
 			return
-		subject = frappe.render_template(tmpl.subject, ctx)
-		message = frappe.render_template(tmpl.response, ctx)
+		subject = (subject_prefix or "") + frappe.render_template(tmpl.subject, ctx)
+		message = (banner_html or "") + frappe.render_template(tmpl.response, ctx)
 		frappe.sendmail(recipients=recipients, subject=subject, message=message,
 		                sender=_hrms_sender_email(),
 		                reference_doctype=doc.doctype, reference_name=doc.name,
@@ -2917,7 +3542,12 @@ def _approval_details(doc, employee_doc, pending_with="", show_employee=True, sh
 				lines.append("Punches: IN {0} · OUT {1}".format(_clock_hm(doc.get("in_time")) or "-", _clock_hm(doc.get("out_time")) or "-"))
 			if flt(doc.get("working_hours")):
 				lines.append("Working hours: {0:.1f}".format(flt(doc.get("working_hours"))))
-			lines.append("Reason: " + clean(doc.get("remarks")))
+			rem = str(doc.get("remarks") or "")
+			emp_reason = _employee_reason_of(rem)
+			other = " ".join(l for l in rem.splitlines() if l.strip() and not l.startswith(EMPLOYEE_REASON_PREFIX)).strip()
+			lines.append("Reason: " + clean(emp_reason or other))
+			if emp_reason and other:
+				lines.append("Note: " + clean(other))
 		if doc.get("creation"):
 			lines.append("Applied on: " + get_datetime(doc.creation).strftime("%d/%m/%Y %H:%M"))
 		if show_decision:
@@ -2960,6 +3590,115 @@ def _reason_tail(text, limit=160):
 	if not t:
 		return ""
 	return " Reason: " + (t if len(t) <= limit else t[:limit - 1] + "…")
+
+
+def _names_text(emails, limit=2):
+	"""'Bharat Jha' / 'A, B +2' - full names for approver e-mails / user ids ('' when none)."""
+	names = []
+	for e in (emails or []):
+		if not e:
+			continue
+		n = frappe.db.get_value("User", {"email": e}, "full_name") or frappe.db.get_value("User", e, "full_name") or str(e).split("@")[0]
+		if n not in names:
+			names.append(n)
+	if not names:
+		return ""
+	return ", ".join(names[:limit]) + (" +{0}".format(len(names) - limit) if len(names) > limit else "")
+
+
+def _pending_with_text(doctype, row, employee_doc=None):
+	"""Whose approval a request waits for NOW - 'Bharat Jha (Department Head)', 'Aditya Surana (MD)', 'Kavita Kochle (HR)'.
+	'' once it is decided. `row` may be a document or a get_list row. Never raises."""
+	try:
+		employee_doc = employee_doc or frappe.get_doc("Employee", row.get("employee"))
+		name = row.get("name")
+		sole = _sole_approver(employee_doc.name, name)
+		if doctype == "Leave Application":
+			if cint(row.get("docstatus")) == 2 or str(row.get("status")) in ("Approved", "Rejected", "Cancelled"):
+				return ""
+			st = row.get("jew_hrms_approval_status") or APPROVAL_STATUSES["pending_hr"]
+			label = {APPROVAL_STATUSES["pending_dept_head"]: "Department Head", APPROVAL_STATUSES["pending_md"]: "MD",
+			         APPROVAL_STATUSES["pending_hr"]: "HR", APPROVAL_STATUSES["pending_admin"]: "HR"}.get(st)
+			if not label:
+				return ""
+			who = _names_text(_stage_approver_emails(st, employee_doc, name))
+		elif doctype == "JEW Late Early Application":
+			if row.get("status") == "Pending":
+				label, who = "Department Head", _names_text([sole] if sole else [_employee_dept_head_email(employee_doc)])
+			elif row.get("status") == "Pending HR":
+				label, who = "HR", _names_text([sole] if sole else _hr_emails())
+			else:
+				return ""
+		elif doctype == "Attendance Request":
+			st = row.get("jew_od_status")
+			if cint(row.get("docstatus")) != 0 or st not in ("Pending Dept Head", "Pending"):
+				return ""
+			label = "Department Head" if st == "Pending Dept Head" else ("On Duty approver" if _od_np26_employee(employee_doc.name) else "final approval")
+			who = _names_text(_od_stage_recipients(frappe._dict({"jew_od_status": st}), employee_doc))
+		elif doctype == "JEW Attendance Regularization":
+			if (row.get("status") or "Pending") != "Pending":
+				return ""
+			label, who = "HR", _names_text([sole] if sole else _hr_emails())
+		else:
+			return ""
+		if sole:
+			label = "approver"
+		return "{0} ({1})".format(who, label) if who else label
+	except Exception:
+		return ""
+
+
+def _my_approvers(employee_doc):
+	"""Who decides this employee's requests - for the Profile screen and the request forms."""
+	try:
+		sole = _sole_approver(employee_doc.name)
+		if sole:
+			n = _names_text([sole])
+			return {"dept_head": n, "leave": n, "late_early": n, "on_duty": n, "regularization": n, "sole": 1}
+		dh = _employee_dept_head_email(employee_doc)
+		dh_name = _names_text([dh]) if dh else ""
+		hr = _names_text(_hr_emails(), 2)
+		md = _names_text(_md_emails(), 1)
+		dh_is_md = bool(dh) and dh.lower() in {e.lower() for e in _md_emails()}
+		direct = _bool(employee_doc.get("custom_reports_direct_to_owner")) or not dh
+		first = (dh_name + " (MD)") if dh_is_md else (md + " (MD)" if direct else dh_name)
+		od = _names_text(_od_approver_emails()) if _od_np26_employee(employee_doc.name) else (" → ".join(x for x in (dh_name, "HR") if x))
+		return {
+			"dept_head": dh_name, "md": md, "hr": hr,
+			"leave": " → ".join(x for x in (first, "" if (dh_is_md or direct) else "MD", "HR") if x),
+			"late_early": " → ".join(x for x in (dh_name or md, "HR") if x),
+			"on_duty": od,
+			"regularization": "HR" + (" (" + hr + ")" if hr else ""),
+		}
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "JEW HRMS my approvers failed")
+		return {}
+
+
+def _hod_emails_for(employee_doc):
+	"""The employee's Department Head + every HOD whose projects (site_config jew_hod_projects / jew_punch_audit_user_projects)
+	include the employee's project - the people who should hear about this person's attendance requests."""
+	out = []
+	dh = _employee_dept_head_email(employee_doc)
+	if dh:
+		out.append(dh)
+	proj = employee_doc.get("custom_project")
+	if proj:
+		users = {}
+		for key in ("jew_hod_projects", "jew_punch_audit_user_projects"):
+			m = frappe.conf.get(key) or {}
+			if isinstance(m, dict):
+				for u, v in m.items():
+					users.setdefault(str(u).lower(), [str(x) for x in (v if isinstance(v, (list, tuple)) else [v])])
+		for u, projects in users.items():
+			if proj in projects:
+				out.append(frappe.db.get_value("User", u, "email") or u)
+	seen, uniq = set(), []
+	for e in out:
+		if e and e.lower() not in seen:
+			seen.add(e.lower())
+			uniq.append(e)
+	return uniq
 
 
 def _notify_approver_employees(recipients, doc, title, message):
@@ -3043,7 +3782,8 @@ def _approval_ref_details(items, viewer_employee=None):
 			doc = frappe.get_doc(dt, name)
 			if doc.get("employee") not in emps:
 				emps[doc.get("employee")] = frappe.get_doc("Employee", doc.get("employee")) if doc.get("employee") else None
-			out[(dt, name)] = _approval_details(doc, emps[doc.get("employee")], "", show_employee=doc.get("employee") != viewer_employee, show_decision=True)
+			out[(dt, name)] = _approval_details(doc, emps[doc.get("employee")], _pending_with_text(dt, doc, emps[doc.get("employee")]),
+			                                   show_employee=doc.get("employee") != viewer_employee, show_decision=True)
 		except Exception:
 			frappe.log_error(frappe.get_traceback(), "JEW HRMS notification details failed")
 	return out
@@ -3116,13 +3856,13 @@ def _leave_attachment_for_email(doc):
 	return [{"fid": file_name}] if file_name else None
 
 
-def _send_stage_request_email(doc, employee_doc, status, ctx):
+def _send_stage_request_email(doc, employee_doc, status, ctx, reminder_days=None):
 	"""Email the approver for `status` with one-click Approve/Reject/View token links,
 	and drop an in-app (bell) notification for approvers who are employees."""
-	recipients = _stage_approver_emails(status, employee_doc)
+	recipients = _stage_approver_emails(status, employee_doc, name=doc.name)
 	if not recipients:
 		return
-	token = _generate_email_action_token(doc, _stage_approver_user(status, employee_doc))
+	token = _generate_email_action_token(doc, _stage_approver_user(status, employee_doc, name=doc.name))
 	site = frappe.utils.get_url()
 	c = dict(ctx)
 	c["approve_link"] = "{0}/leave_email_action?token={1}&action=approve".format(site, token)
@@ -3137,8 +3877,20 @@ def _send_stage_request_email(doc, employee_doc, status, ctx):
 		APPROVAL_STATUSES["pending_admin"]: "Leave - HR Final Approval Request",
 	}.get(status)
 	if tmpl:
-		_send_template_email(recipients, tmpl, c, doc, attachments=_leave_attachment_for_email(doc))
-	_notify_approvers_inapp(recipients, doc, employee_doc, status)
+		prefix, banner = "", ""
+		if reminder_days is not None:
+			# Reminder = the very same mail as the original request (same template, buttons, 15-day lines, attachment),
+			# with a "Reminder" subject prefix and one line on top.
+			prefix = "Reminder ({0} day(s) pending): ".format(reminder_days)
+			banner = (
+				"<p style=\"background:#fff4d6;border-left:4px solid #e0a100;padding:8px 12px;margin:0 0 14px 0;\">"
+				"<strong>Reminder:</strong> this leave application is still waiting for your <strong>{0}</strong> approval "
+				"({1} day(s) pending). It is NOT approved automatically. You will get this reminder every {2} days until you "
+				"approve or reject it.</p>"
+			).format(_leave_stage_label(status), reminder_days, cint(_hr_rule("appr.remind", LEAVE_REMINDER_EVERY_DAYS)))
+		_send_template_email(recipients, tmpl, c, doc, attachments=_leave_attachment_for_email(doc), subject_prefix=prefix, banner_html=banner)
+	if reminder_days is None:
+		_notify_approvers_inapp(recipients, doc, employee_doc, status)
 
 
 @frappe.whitelist(allow_guest=True)
@@ -3304,6 +4056,8 @@ def send_initial_leave_stage_email(doc, method=None):
 	try:
 		if not doc.get("employee"):
 			return
+		if doc.flags.get("jew_cancel_split") or doc.get("jew_cancel_split_from"):
+			return   # the already-approved rest of a partly cancelled leave - not a new application, nobody is asked anything
 		employee_doc = frappe.get_doc("Employee", doc.employee)
 		status = _leave_approval_status(doc)
 		ctx = _leave_email_context(doc, employee_doc)
@@ -3353,68 +4107,44 @@ def _last_leave_reminder(doc_name, since):
 	return rows[0].creation if rows else None
 
 
+def _leave_stage_label(status):
+	return {APPROVAL_STATUSES["pending_dept_head"]: "Department Head", APPROVAL_STATUSES["pending_md"]: "MD",
+	        APPROVAL_STATUSES["pending_hr"]: "HR", APPROVAL_STATUSES["pending_admin"]: "HR"}.get(status, "approver")
+
+
 def _send_leave_reminder_email(doc, employee_doc, status, days_pending, recipients):
-	"""Reminder to the approver(s) of the stage the leave is waiting at, with fresh one-click
-	Approve / Reject / View links (issuing them retires the links of the earlier mail)."""
-	token = _generate_email_action_token(doc, _stage_approver_user(status, employee_doc))
-	site = frappe.utils.get_url()
-	approve = "{0}/leave_email_action?token={1}&action=approve".format(site, token)
-	reject = "{0}/leave_email_action?token={1}&action=reject".format(site, token)
-	view = "{0}/leave_email_action?token={1}&action=view".format(site, token)
-	ctx = _leave_email_context(doc, employee_doc)
-	stage_label = "Department Head" if status == APPROVAL_STATUSES["pending_dept_head"] else "MD"
-	esc = frappe.utils.escape_html
-	rows = [
-		("Employee", "{0} ({1})".format(ctx["employee_name"], ctx["employee_id"])),
-		("Leave type", ctx["leave_type"]),
-		("Leave period", "{0} to {1}".format(ctx["from_date"], ctx["to_date"])),
-		("Total leave days", ctx["total_leave_days"]),
-		("Reason", ctx["leave_reason"]),
-		("Waiting for", "{0} approval - {1} day(s)".format(stage_label, days_pending)),
-	]
-	table = "".join("<tr><td style=\"padding:3px 14px 3px 0;color:#64707a;\">{0}</td><td><strong>{1}</strong></td></tr>".format(esc(k), esc(str(v))) for k, v in rows)
-	attach = ""
-	if doc.get("attachment"):
-		attach = "<p><a href=\"{0}/api/method/jew_hrms_mobile.api.view_leave_attachment?token={1}\">View attachment</a></p>".format(site, token)
-	message = (
-		"<p>Hello,</p>"
-		"<p><strong>Reminder:</strong> the leave application below is still waiting for your <strong>{stage}</strong> approval.</p>"
-		"<table style=\"border-collapse:collapse;\">{table}</table>{attach}"
-		"<p style=\"margin-top:18px;\">"
-		"<a href=\"{approve}\" style=\"background:#1a7f45;color:#fff;padding:11px 22px;border-radius:6px;text-decoration:none;font-weight:600;margin-right:10px;\">Approve</a>"
-		"<a href=\"{reject}\" style=\"background:#b3341f;color:#fff;padding:11px 22px;border-radius:6px;text-decoration:none;font-weight:600;\">Reject</a></p>"
-		"<p style=\"color:#64707a;font-size:12.5px;margin-top:14px;\"><a href=\"{view}\">View details</a> - this application is NOT approved "
-		"automatically. You will get this reminder every {every} days until you approve or reject it.</p>"
-	).format(stage=stage_label, table=table, attach=attach, approve=approve, reject=reject, view=view, every=LEAVE_REMINDER_EVERY_DAYS)
-	frappe.sendmail(
-		recipients=sorted({r for r in recipients if r and "@" in r}),
-		subject="Reminder ({0} day(s) pending): leave approval needed - {1} ({2} to {3})".format(days_pending, ctx["employee_name"], ctx["from_date"], ctx["to_date"]),
-		message=message, sender=_hrms_sender_email(), reference_doctype=doc.doctype, reference_name=doc.name,
-	)
+	"""Reminder to the approver of the stage the leave is waiting at. It is the SAME mail as the original approval
+	request (same Email Template, Approve / Reject / View buttons, attachment, last/next 15 days leave lines) - only
+	the subject starts with "Reminder (N day(s) pending)" and a reminder line sits on top. Issuing the fresh
+	one-click links retires the links of the earlier mail. Sent from the HRMS Email Account (_send_template_email)."""
+	_send_stage_request_email(doc, employee_doc, status, _leave_email_context(doc, employee_doc), reminder_days=days_pending)
 
 
 def send_leave_approval_reminders(dry_run=False):
-	"""Leaves waiting at the Department Head or MD stage are never approved or forwarded automatically. The
+	"""Leaves waiting at ANY approval stage (Department Head, MD or HR) are never approved or forwarded automatically. The
 	approver of the stage the leave is waiting at gets a reminder every LEAVE_REMINDER_EVERY_DAYS days (counted from
-	the later of the stage start and the previous reminder) until they approve or reject. Leaves whose period is
-	already over are skipped. Every reminder is logged as an 'Approval reminder' comment on the leave (that comment
+	the later of the stage start and the previous reminder) until they approve or reject - also when the leave period
+	is already over. Every reminder is logged as an 'Approval reminder' comment on the leave (that comment
 	is also what keeps the schedule idempotent). Returns the list of reminders sent / due (dry_run sends nothing)."""
 	today_d = getdate(today())
 	out = []
-	for status in (APPROVAL_STATUSES["pending_dept_head"], APPROVAL_STATUSES["pending_md"]):
+	for status in (APPROVAL_STATUSES["pending_dept_head"], APPROVAL_STATUSES["pending_md"], APPROVAL_STATUSES["pending_hr"], APPROVAL_STATUSES["pending_admin"]):
 		names = frappe.get_all("Leave Application", filters={"jew_hrms_approval_status": status, "docstatus": 0}, pluck="name")
 		for nm in names:
 			try:
 				doc = frappe.get_doc("Leave Application", nm)
-				if doc.get("to_date") and getdate(doc.to_date) < today_d:
-					continue
 				start = get_datetime(_leave_stage_start(doc, status))
+				if not dry_run and _rules_on():
+					_rules_fire("Request still pending (reminder job)", doc.employee, lambda: {
+						"pending_days": max(date_diff(today_d, start.date()), 0), "leave_type": doc.leave_type,
+						"leave_days": flt(doc.get("total_leave_days"))}, "Leave Application", nm, once_per_day=True)
+					frappe.db.commit()
 				last = _last_leave_reminder(nm, start)
 				base = get_datetime(last) if last else start
-				if date_diff(today_d, base.date()) < LEAVE_REMINDER_EVERY_DAYS:
+				if date_diff(today_d, base.date()) < cint(_hr_rule("appr.remind", LEAVE_REMINDER_EVERY_DAYS)):
 					continue
 				employee_doc = frappe.get_doc("Employee", doc.employee)
-				recipients = _stage_approver_emails(status, employee_doc)
+				recipients = _stage_approver_emails(status, employee_doc, name=doc.name)
 				if not recipients:
 					continue
 				days_pending = max(date_diff(today_d, start.date()), 0)
@@ -3423,7 +4153,7 @@ def send_leave_approval_reminders(dry_run=False):
 					continue
 				_send_leave_reminder_email(doc, employee_doc, status, days_pending, recipients)
 				_notify_approvers_inapp(recipients, doc, employee_doc, status)
-				doc.add_comment("Info", "Approval reminder sent to {0} ({1}, {2} day(s) pending)".format(", ".join(recipients), "Department Head" if status == APPROVAL_STATUSES["pending_dept_head"] else "MD", days_pending))
+				doc.add_comment("Info", "Approval reminder sent to {0} ({1}, {2} day(s) pending)".format(", ".join(recipients), _leave_stage_label(status), days_pending))
 				frappe.db.commit()
 			except Exception:
 				frappe.db.rollback()
@@ -3433,8 +4163,8 @@ def send_leave_approval_reminders(dry_run=False):
 
 def auto_approve_stale_owner_leaves():
 	"""Daily scheduler hook (hooks.py) - kept under this name only because the scheduled job is registered
-	with it. It NO LONGER approves or forwards anything: a leave waits at the Department Head / MD stage until
-	that person acts, and send_leave_approval_reminders() mails them a reminder every 3 days meanwhile."""
+	with it. It NO LONGER approves or forwards anything: a leave waits at its current stage (Department Head / MD / HR)
+	until that approver acts, and send_leave_approval_reminders() mails them a reminder every 3 days meanwhile."""
 	try:
 		send_leave_approval_reminders()
 	except Exception:
@@ -3557,12 +4287,14 @@ def update_leave(name=None, leave_type=None, from_date=None, to_date=None, half_
 	if not name or not frappe.db.exists("Leave Application", name):
 		return _fail("Leave request not found.", "not_found")
 	doc = frappe.get_doc("Leave Application", name)
-	if employee and doc.employee != employee.name and not is_admin:
+	if employee and doc.employee != employee.name and not (is_admin and _in_hod_scope(doc.employee)):
 		return _fail("You do not have permission.", "permission_denied")
 	if not _leave_is_pre_approval(doc) and not is_admin:
 		return _fail("This leave has already been reviewed by an approver and can no longer be edited. Please cancel it and apply again.", "not_editable")
 	if not all([leave_type, from_date, to_date]):
 		return _fail("Leave type, from date and to date are required.", "validation_error")
+	if not str(reason or doc.get("description") or "").strip():
+		return _fail("Please write the reason for the leave.", "reason_required")
 	if not frappe.db.exists("Leave Type", leave_type):
 		return _fail("Leave type is not configured. Please contact HR/Admin.", "leave_type_not_configured")
 	try:
@@ -3679,7 +4411,7 @@ def _notify_hr_of_cancellation_request(doc, employee_doc, application_type, from
 	recipients = _hr_role_emails()
 	token = frappe.generate_hash(length=48)
 	frappe.db.set_value(doc.doctype, doc.name, "jew_cancel_action_token", token, update_modified=False)
-	frappe.db.set_value(doc.doctype, doc.name, "jew_cancel_action_token_expiry", add_to_date(now_datetime(), days=CANCEL_ACTION_TOKEN_VALIDITY_DAYS), update_modified=False)
+	frappe.db.set_value(doc.doctype, doc.name, "jew_cancel_action_token_expiry", add_to_date(now_datetime(), days=cint(_hr_rule("appr.cancel_link", CANCEL_ACTION_TOKEN_VALIDITY_DAYS))), update_modified=False)
 	site = frappe.utils.get_url()
 	ctx = _cancellation_context(doc, employee_doc, application_type, from_dt, to_dt, days, reason)
 	ctx["approve_link"] = "{0}/cancellation_email_action?token={1}&action=approve".format(site, token)
@@ -3790,7 +4522,7 @@ def request_leave_cancellation(name=None, from_date=None, to_date=None, reason=N
 	if not name or not frappe.db.exists("Leave Application", name):
 		return _fail("Leave request not found.", "not_found")
 	doc = frappe.get_doc("Leave Application", name)
-	if doc.employee != employee.name and not _is_admin():
+	if doc.employee != employee.name and not (_is_admin() and _in_hod_scope(doc.employee)):
 		return _fail("You do not have permission.", "permission_denied")
 	if doc.docstatus != 1 or str(doc.status) != "Approved":
 		return _fail("Only an approved leave can have a cancellation requested.", "invalid_status")
@@ -3902,12 +4634,31 @@ def decide_leave_cancellation(name=None, action=None, remarks=None):
 		_notify_cancellation_decision(doc, employee_doc, doc.leave_type, "Rejected", remarks, cancel_from, cancel_to, cancel_days, reason)
 		return _ok(message="Cancellation request rejected.")
 
-	original_from, original_to = doc.from_date, doc.to_date
+	original_leave_type = doc.leave_type
+	try:
+		remainder_names = _execute_leave_cancellation(doc, employee_doc, cancel_from, cancel_to, remarks)
+		frappe.db.commit()
+	except Exception:
+		frappe.db.rollback()
+		frappe.log_error(frappe.get_traceback(), "JEW HRMS decide_leave_cancellation failed")
+		return _fail("Unable to process cancellation. Please try again or contact IT.", "setup_incomplete")
+	_notify_cancellation_decision(doc, employee_doc, original_leave_type, "Approved", remarks, cancel_from, cancel_to, cancel_days, reason)
+	return _ok({"remainder_leaves": remainder_names}, "Cancellation approved.")
+
+
+def _execute_leave_cancellation(doc, employee_doc, cancel_from, cancel_to, remarks):
+	"""Cancel [cancel_from, cancel_to] of an approved leave: cancels the leave (HRMS gives the balance back) and re-files the
+	days outside that range as new approved leave(s). Marks the cancellation Approved. Returns the re-filed leave names.
+	No commit / rollback here - the caller owns the transaction."""
+	original_from, original_to = getdate(doc.from_date), getdate(doc.to_date)
 	full_cancel = (cancel_from == original_from and cancel_to == original_to)
 	original_leave_type = doc.leave_type
 	original_employee = doc.employee
 	remainder_names = []
-	try:
+	if True:
+		# the caller already checked who may cancel (HR, or the HOD of this employee) - an HOD holds no Desk cancel/submit
+		# right on Leave Application, so the framework's own role check is skipped here
+		doc.flags.ignore_permissions = True
 		if doc.docstatus == 1:
 			doc.cancel()
 		else:
@@ -3922,6 +4673,8 @@ def decide_leave_cancellation(name=None, action=None, remarks=None):
 			prev_name = doc.name
 			for c_from, c_to in chunks:
 				remainder = frappe.new_doc("Leave Application")
+				remainder.flags.ignore_permissions = True
+				remainder.flags.jew_cancel_split = True
 				remainder.employee = original_employee
 				remainder.employee_name = employee_doc.employee_name
 				if remainder.meta.has_field("company"):
@@ -3941,7 +4694,9 @@ def decide_leave_cancellation(name=None, action=None, remarks=None):
 				# remainder so the two don't collide on the same "-1") so it
 				# stays visibly traceable back to the cancelled leave it came
 				# from, instead of an unrelated next-in-sequence HR-LAP-... id.
-				if remainder.meta.has_field("amended_from"):
+				# Only the FIRST chunk can be an amendment (original-1): Frappe refuses to amend a document that is not cancelled,
+				# so a second chunk (cancelled range in the middle) gets a normal new name and points back via jew_cancel_split_from.
+				if remainder.meta.has_field("amended_from") and prev_name == doc.name:
 					remainder.amended_from = prev_name
 				# jew_cancel_split_from points at `doc`, which is ALREADY cancelled by
 				# this point - Frappe's default link validation refuses to link to a
@@ -3950,6 +4705,7 @@ def decide_leave_cancellation(name=None, action=None, remarks=None):
 				remainder.insert(ignore_permissions=True)
 				prev_name = remainder.name
 				remainder.reload()
+				remainder.flags.ignore_permissions = True
 				remainder.status = "Approved"
 				if remainder.docstatus == 0:
 					remainder.submit()
@@ -3958,13 +4714,151 @@ def decide_leave_cancellation(name=None, action=None, remarks=None):
 		frappe.db.set_value("Leave Application", doc.name, "jew_cancel_decided_by", frappe.session.user)
 		frappe.db.set_value("Leave Application", doc.name, "jew_cancel_decided_on", now_datetime())
 		frappe.db.set_value("Leave Application", doc.name, "jew_cancel_remarks", remarks or "")
+	return remainder_names
+
+
+# ---- HOD cancels a leave of his own staff (pending or already approved; whole leave or some of its days). The employee gets
+# an e-mail + app notification, HR a Desk bell. Approved leave goes through the same path as HR's cancellation approval
+# (balance back, days outside the cancelled range re-filed as approved leave).
+def _can_cancel_staff_leave(employee, user=None):
+	u = user or frappe.session.user
+	if _is_workflow_hr(u) or _is_workflow_md(u):
+		return True
+	own = _get_employee_for_user(u)
+	if (own and own.name == employee) or not _is_any_dept_head(u):
+		return False
+	scope = _hod_scope(u)
+	return employee in (scope if scope is not None else set(_attendance_team_names(u)))
+
+
+@frappe.whitelist()
+def get_team_leaves(days_back=31):
+	"""Leaves (pending + approved) of the staff this user may cancel, from `days_back` days ago onwards."""
+	_require_login()
+	u = frappe.session.user
+	full = _is_workflow_hr(u) or _is_workflow_md(u)
+	if not (full or _is_any_dept_head(u)):
+		return _fail("You do not have permission.", "permission_denied")
+	filters = {"to_date": [">=", add_days(today(), -min(max(cint(days_back) or 31, 1), 120))], "docstatus": ["<", 2], "status": ["not in", ["Cancelled", "Rejected"]]}
+	if not full:
+		scope = _hod_scope(u)
+		names = set(scope if scope is not None else _attendance_team_names(u))
+		own = _get_employee_for_user(u)
+		names.discard(own.name if own else None)
+		filters["employee"] = ["in", sorted(n for n in names if n) or ["__none__"]]
+	fields = ["name", "employee", "employee_name", "leave_type", "from_date", "to_date", "total_leave_days", "half_day", "half_day_date", "status", "docstatus", "description"]
+	meta = frappe.get_meta("Leave Application")
+	fields += [f for f in ("jew_hrms_approval_status", "custom_half_day_type", "jew_cancel_status") if meta.has_field(f)]
+	rows = frappe.get_all("Leave Application", filters=filters, fields=fields, order_by="from_date desc", limit_page_length=500)
+	rows = [r for r in rows if not str(r.get("jew_hrms_approval_status") or "").startswith(("Rejected", "Cancelled"))]
+	emps = {e.name: e for e in frappe.get_all("Employee", filters={"name": ["in", sorted({r.employee for r in rows}) or ["__none__"]]}, fields=["name", "designation", "custom_project"])}
+	projects = {p.name: p.project_name for p in frappe.get_all("Project", fields=["name", "project_name"])}
+	docs = {}
+	for r in rows:
+		e = emps.get(r.employee) or frappe._dict()
+		r.designation = e.designation or ""
+		r.project = projects.get(e.custom_project, e.custom_project or "")
+		r.approval_status = r.get("jew_hrms_approval_status") or r.status
+		r.approved = r.docstatus == 1
+		if r.docstatus == 0:
+			docs.setdefault(r.employee, frappe.get_doc("Employee", r.employee))
+			r.pending_with = _pending_with_text("Leave Application", r, docs[r.employee])
+	return _ok({"leaves": rows, "count": len(rows)})
+
+
+@frappe.whitelist(methods=["POST"])
+def hod_cancel_leave(name=None, reason=None, from_date=None, to_date=None):
+	"""Department Head (or HR / MD) cancels a leave of his staff - the whole leave, or (approved leave only) some of its days."""
+	_require_login()
+	reason = " ".join(str(reason or "").split())
+	if not name or not frappe.db.exists("Leave Application", name):
+		return _fail("Leave request not found.", "not_found")
+	if len(reason) < 3:
+		return _fail("Please write the reason for cancelling.", "reason_required")
+	doc = frappe.get_doc("Leave Application", name)
+	if not _can_cancel_staff_leave(doc.employee):
+		return _fail("You can cancel leave only for your own staff.", "permission_denied")
+	st = str(doc.get("jew_hrms_approval_status") or doc.status or "")
+	if doc.docstatus == 2 or str(doc.status) in ("Cancelled", "Rejected") or st.startswith(("Rejected", "Cancelled")):
+		return _fail("This leave is already cancelled or rejected.", "already_finalised")
+	employee_doc = frappe.get_doc("Employee", doc.employee)
+	full_from, full_to = getdate(doc.from_date), getdate(doc.to_date)
+	try:
+		c_from = getdate(from_date) if from_date else full_from
+		c_to = getdate(to_date) if to_date else full_to
+	except Exception:
+		return _fail("Invalid dates.", "validation_error")
+	if c_from > c_to or c_from < full_from or c_to > full_to:
+		return _fail("Cancel dates must be within the leave ({0} to {1}).".format(_fmt_dmy(full_from), _fmt_dmy(full_to)), "validation_error")
+	partial = (c_from, c_to) != (full_from, full_to)
+	if partial and (doc.docstatus != 1 or cint(doc.get("half_day"))):
+		return _fail("Only an approved full-day leave can be cancelled for some of its days. Cancel the whole leave instead.", "validation_error")
+	days = 0.5 if cint(doc.get("half_day")) and full_from == full_to else date_diff(c_to, c_from) + 1
+	who = _user_display_name(frappe.session.user)
+	role = "HR" if _is_workflow_hr() else ("MD" if _is_workflow_md() else "Department Head")
+	note = "Cancelled by {0} ({1}): {2}".format(who, role, reason)
+	remainder = []
+	try:
+		if doc.docstatus == 1:
+			remainder = _execute_leave_cancellation(doc, employee_doc, c_from, c_to, note)
+			for f, v in (("jew_cancel_from_date", c_from), ("jew_cancel_to_date", c_to), ("jew_cancel_days", days), ("jew_cancel_reason", reason),
+			             ("jew_cancel_requested_on", now_datetime())):
+				if frappe.get_meta("Leave Application").has_field(f):
+					frappe.db.set_value("Leave Application", doc.name, f, v, update_modified=False)
+		else:
+			doc.flags.ignore_permissions = True
+			doc.status = "Cancelled"
+			_set_if_has(doc, "jew_hrms_approval_status", APPROVAL_STATUSES["cancelled"])
+			_set_if_has(doc, "current_approval_level", LEAVE_LEVELS["cancelled"])
+			doc.save(ignore_permissions=True)
+		frappe.get_doc({"doctype": "Comment", "comment_type": "Info", "reference_doctype": "Leave Application", "reference_name": doc.name,
+		                "content": "{0} - {1} ({2:g} day(s))".format(frappe.utils.escape_html(note), _fmt_span(c_from, c_to), flt(days))}).insert(ignore_permissions=True)
 		frappe.db.commit()
 	except Exception:
 		frappe.db.rollback()
-		frappe.log_error(frappe.get_traceback(), "JEW HRMS decide_leave_cancellation failed")
-		return _fail("Unable to process cancellation. Please try again or contact IT.", "setup_incomplete")
-	_notify_cancellation_decision(doc, employee_doc, original_leave_type, "Approved", remarks, cancel_from, cancel_to, cancel_days, reason)
-	return _ok({"remainder_leaves": remainder_names}, "Cancellation approved.")
+		frappe.log_error(frappe.get_traceback(), "JEW HRMS hod_cancel_leave failed")
+		return _fail("Unable to cancel this leave. Please try again or contact IT.", "setup_incomplete")
+	mailed = _notify_staff_leave_cancelled(doc, employee_doc, c_from, c_to, days, reason, who, role, remainder)
+	return _ok({"remainder_leaves": remainder, "mailed": bool(mailed)},
+	           "Leave cancelled." + (" {0} has been informed by e-mail.".format(employee_doc.employee_name) if mailed else " The employee has no e-mail - informed in the app only."))
+
+
+def _fmt_span(a, b):
+	return _fmt_dmy(a) if getdate(a) == getdate(b) else "{0} to {1}".format(_fmt_dmy(a), _fmt_dmy(b))
+
+
+def _notify_staff_leave_cancelled(doc, employee_doc, c_from, c_to, days, reason, who, role, remainder):
+	"""E-mail + app notification to the employee, Desk bell to HR. Returns the e-mail address used ('' when none). Best-effort."""
+	span = _fmt_span(c_from, c_to)
+	name = employee_doc.employee_name or employee_doc.name
+	rest = " The other days of this leave stay approved." if remainder else ""
+	msg = "Your {0} for {1} ({2:g} day(s)) was cancelled by {3} ({4}). Reason: {5}.{6}".format(doc.leave_type, span, flt(days), who, role, reason, rest)
+	_safe_insert_notification(doc.employee, "Leave cancelled by {0}".format(role), msg, "Warning", "Leave Application", doc.name)
+	mail = ""
+	try:
+		mail = _applicant_email(employee_doc) or ""
+		if mail:
+			html = (
+				'<div style="font-family:Arial,sans-serif;color:#101828;font-size:14px;">'
+				"<p>Namaste {name},</p>"
+				"<p>Your <b>{lt}</b> for <b>{span}</b> ({days:g} day(s)) has been <b style=\"color:#b42318\">cancelled</b> by <b>{who}</b> ({role}).</p>"
+				"<p><b>Reason:</b> {reason}</p>{rest}"
+				"<p>Please be present for duty on these day(s). If you have any question, talk to your Department Head or HR.</p>"
+				"<p>Regards,<br>HR</p></div>"
+			).format(name=frappe.utils.escape_html(name), lt=frappe.utils.escape_html(doc.leave_type), span=span, days=flt(days), who=frappe.utils.escape_html(who), role=role,
+			         reason=frappe.utils.escape_html(reason), rest="<p>The other days of this leave stay approved.</p>" if remainder else "")
+			frappe.sendmail(recipients=[mail], subject="Leave cancelled: {0} {1}".format(doc.leave_type, span), message=html,
+			                sender=_hrms_sender_email(), reference_doctype="Leave Application", reference_name=doc.name)
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "JEW HRMS staff leave cancel mail failed")
+		mail = ""
+	try:
+		me = str(frappe.db.get_value("User", frappe.session.user, "email") or frappe.session.user).lower()
+		hr = [e for e in _hr_emails() if e.lower() != me]
+		_desk_bell_notify(hr, doc, "{0}: {1} {2} cancelled by {3} ({4}). Reason: {5}".format(name, doc.leave_type, span, who, role, reason[:150]))
+	except Exception:
+		pass
+	return mail
 
 
 @frappe.whitelist()
@@ -4043,7 +4937,7 @@ def apply_leave(employee=None, leave_type=None, from_date=None, to_date=None, ha
 	# with literally no trace of it anywhere. Wrapping it here is what finally
 	# makes the next real occurrence diagnosable.
 	try:
-		is_admin = _is_admin()
+		is_admin = _is_admin() and (not employee or _in_hod_scope(employee))   # HOD with Admin role: only for his own staff
 		current_employee = None if employee and is_admin else _get_current_employee()
 	except frappe.PermissionError:
 		frappe.log_error(
@@ -4079,6 +4973,8 @@ def apply_leave(employee=None, leave_type=None, from_date=None, to_date=None, ha
 		return _fail("You do not have permission.", "permission_denied")
 	if not all([leave_type, from_date, to_date]):
 		return _fail("Leave type, from date and to date are required.", "validation_error")
+	if not str(reason or "").strip():
+		return _fail("Please write the reason for the leave.", "reason_required")   # the approver must see why
 	if employee_doc.get("status") and employee_doc.status != "Active":
 		return _fail("Employee is inactive. Please contact HR.", "permission_denied")
 	if not frappe.db.exists("Leave Type", leave_type):
@@ -4091,9 +4987,10 @@ def apply_leave(employee=None, leave_type=None, from_date=None, to_date=None, ha
 		return _fail("Invalid leave dates.", "validation_error")
 	if from_dt > to_dt:
 		return _fail("From date cannot be after To date.", "validation_error")
-	if not is_admin and from_dt < add_days(getdate(today()), -LEAVE_BACKDATE_ALLOWED_DAYS):
+	backdate_days = cint(_hr_rule("leave.backdate", LEAVE_BACKDATE_ALLOWED_DAYS, employee_doc.name))
+	if not is_admin and from_dt < add_days(getdate(today()), -backdate_days):
 		return _fail(
-			"Leave cannot be back-dated more than {0} days. Please contact HR.".format(LEAVE_BACKDATE_ALLOWED_DAYS),
+			"Leave cannot be back-dated more than {0} days. Please contact HR.".format(backdate_days),
 			"past_date_not_allowed",
 		)
 	is_half_day = _bool(half_day)
@@ -4110,6 +5007,10 @@ def apply_leave(employee=None, leave_type=None, from_date=None, to_date=None, ha
 	cl_cap_error = _check_casual_monthly_cap(employee_doc.name, leave_type, from_dt, to_dt, is_half_day)
 	if cl_cap_error:
 		return cl_cap_error
+	_rule_block = _rules_fire("Leave applied", employee_doc.name, lambda: _re().request_context(
+		employee_doc.name, "leave", from_dt, to_dt, is_half_day, leave_type))
+	if _rule_block:
+		return _fail(_rule_block, "blocked_by_rule")
 	try:
 		doc = frappe.new_doc("Leave Application")
 		doc.employee = employee_doc.name
@@ -4214,7 +5115,7 @@ def _leave_whatsapp_payload(doc, employee_doc=None):
 	emp = employee_doc or frappe.get_doc("Employee", doc.employee)
 
 	def _d(value):
-		return getdate(value).strftime("%d %b %Y")
+		return getdate(value).strftime("%d/%m/%Y")
 
 	from_dt, to_dt = getdate(doc.from_date), getdate(doc.to_date)
 	if doc.get("half_day"):
@@ -4239,7 +5140,7 @@ def _leave_whatsapp_payload(doc, employee_doc=None):
 		"Leave type: %s" % doc.leave_type,
 		"Dates: %s" % span,
 		"Reason: %s" % (reason or "-"),
-		"Applied on: %s" % get_datetime(doc.creation).strftime("%d %b %Y, %I:%M %p"),
+		"Applied on: %s" % get_datetime(doc.creation).strftime("%d/%m/%Y, %I:%M %p"),
 	]
 	return {"text": "\n".join(lines), "group_url": group_url}
 
@@ -4288,7 +5189,7 @@ def _request_whatsapp_payload(kind, doc, employee_doc=None):
 	emp = employee_doc or frappe.get_doc("Employee", doc.employee)
 
 	def _d(value):
-		return getdate(value).strftime("%d %b %Y")
+		return getdate(value).strftime("%d/%m/%Y")
 
 	def _span(from_dt, to_dt, days=None, half=False, half_type=""):
 		from_dt, to_dt = getdate(from_dt), getdate(to_dt)
@@ -4357,7 +5258,7 @@ def _request_whatsapp_payload(kind, doc, employee_doc=None):
 	if dept:
 		lines.append("Department: %s" % dept)
 	lines += ["%s: %s" % (label, value or "-") for label, value in rows]
-	lines.append("%s: %s" % (footer_label, get_datetime(footer_dt).strftime("%d %b %Y, %I:%M %p")))
+	lines.append("%s: %s" % (footer_label, get_datetime(footer_dt).strftime("%d/%m/%Y, %I:%M %p")))
 	return {"text": "\n".join(lines), "group_url": group_url}
 
 
@@ -4407,6 +5308,8 @@ def get_my_leaves(limit=50):
 	for leave in leaves:
 		leave.approval_status = leave.get("jew_hrms_approval_status") or leave.status
 		leave.editable = _leave_is_pre_approval(leave)
+		leave.employee = employee.name
+		leave.pending_with = _pending_with_text("Leave Application", leave, employee)
 	return _ok({"leaves": leaves})
 
 
@@ -4421,7 +5324,7 @@ def cancel_leave(name=None):
 		# DoesNotExistError instead of a clear message.
 		return _fail("This leave request no longer exists. Pull to refresh and try again.", "not_found")
 	doc = frappe.get_doc("Leave Application", name)
-	if doc.employee != employee.name and not _is_admin():
+	if doc.employee != employee.name and not (_is_admin() and _in_hod_scope(doc.employee)):
 		frappe.throw(_("Permission denied"), frappe.PermissionError)
 	# The explicit self/admin check above is the real gate - same as every other
 	# whitelisted function in this file, skip the framework's own has_permission
@@ -4447,7 +5350,7 @@ def get_pending_leaves():
 	_require_login()
 	user = frappe.session.user
 	fields = ["name", "employee", "employee_name", "leave_type", "from_date", "to_date",
-	          "description", "status", "half_day", "jew_hrms_approval_status", "current_approval_level", "reject_reason", "creation"]
+	          "description", "status", "half_day", "jew_hrms_approval_status", "current_approval_level", "reject_reason", "creation", "total_leave_days", "posting_date"]
 	pending = [APPROVAL_STATUSES["pending_dept_head"], APPROVAL_STATUSES["pending_md"],
 	           APPROVAL_STATUSES["pending_hr"], APPROVAL_STATUSES["pending_admin"]]
 	rows = frappe.get_all("Leave Application", filters={"jew_hrms_approval_status": ["in", pending], "docstatus": 0},
@@ -4455,11 +5358,18 @@ def get_pending_leaves():
 	result = []
 	for r in rows:
 		emp = frappe.get_doc("Employee", r.employee) if r.get("employee") else None
-		if _leave_stage_actor(r.get("jew_hrms_approval_status"), user, emp):
+		if _leave_stage_actor(r.get("jew_hrms_approval_status"), user, emp, name=r.name):
 			r["approval_status"] = r.get("jew_hrms_approval_status") or r.status
 			# Same "leave taken in last 15 days" figure shown in the approval emails and
 			# on the Desk form - shown in the app too when this pending-leaves screen opens.
 			r["recent_leave_count"] = _recent_leave_days_count(r.employee, r.get("creation"), exclude_name=r.name)
+			r["recent_leave_after_count"] = _recent_leave_days_count(r.employee, r.get("creation"), exclude_name=r.name, after=True)
+			r.update(_approval_context(r.employee, None))
+			try:
+				from hrms.hr.doctype.leave_application.leave_application import get_leave_balance_on
+				r["ctx_leave_balance"] = get_leave_balance_on(r.employee, r.leave_type, r.from_date)
+			except Exception:
+				pass
 			result.append(r)
 	return _ok({"leaves": result})
 
@@ -4494,6 +5404,8 @@ def _can_view_all_leaves(user=None):
 	"""Full company-wide Leave Application visibility: Admin/System Manager, any HR
 	role, or MD (JEW HRMS Owner). Department Heads are handled separately (team-only,
 	not company-wide) by leave_application_permission_query / _has_permission below."""
+	if _hod_scope(user) is not None:
+		return False   # HOD with the Admin role: his own staff only (see _own_and_team_employees)
 	return _is_admin(user) or _is_hr(user) or _is_workflow_md(user)
 
 
@@ -4505,6 +5417,9 @@ def _own_and_team_employees(user=None):
 	names = set(_dept_head_team(user))
 	if employee:
 		names.add(employee.name)
+	scope = _hod_scope(user)
+	if scope is not None and _is_admin(user):
+		names |= scope   # HOD with the Admin role: all of his own staff (team tree + his projects)
 	return names
 
 
@@ -4563,11 +5478,16 @@ def leave_details_has_permission(doc, user=None, permission_type=None):
 	return _employee_scoped_has_permission(doc, user)
 
 
-def _leave_stage_actor(status, user, employee_doc):
+def _leave_stage_actor(status, user, employee_doc, name=None):
 	"""Return (level_label, is_final) if `user` may act on `status`, else None. STRICT:
 	dept-head stage → only that employee's configured dept head; MD stage → only the
 	JEW HRMS Owner (Aditya); HR stage → only the JEW HRMS HR (Kavita). A super-admin can
 	still edit the doc directly in Desk if a stage is ever stuck."""
+	if employee_doc and _sole_approver(employee_doc.name, name):
+		# sole approver decides at ANY pending stage and his decision is final (nobody else - MD / HR - acts on these)
+		if status in (APPROVAL_STATUSES["pending_dept_head"], APPROVAL_STATUSES["pending_md"], APPROVAL_STATUSES["pending_hr"], APPROVAL_STATUSES["pending_admin"]) and _is_sole_approver_user(employee_doc.name, user, name):
+			return "HR", True
+		return None
 	if status == APPROVAL_STATUSES["pending_dept_head"] and employee_doc and _is_dept_head_of(user, employee_doc):
 		return "Department Head", False
 	if status == APPROVAL_STATUSES["pending_md"] and _is_workflow_md(user):
@@ -4594,6 +5514,7 @@ def get_recent_leave_info(name=None):
 	count = _recent_leave_days_count(doc.employee, doc.creation, exclude_name=doc.name)
 	return {
 		"recent_leave_count": count,
+		"after_count": _recent_leave_days_count(doc.employee, doc.creation, exclude_name=doc.name, after=True),
 		"window_days": 15,
 		"before_date": _fmt_dmy(doc.creation),
 	}
@@ -4612,7 +5533,7 @@ def can_i_approve_this_leave(name=None):
 			return {"can_approve": False}
 		status = _leave_approval_status(doc)
 		employee_doc = frappe.get_doc("Employee", doc.employee) if doc.get("employee") else None
-		actor = _leave_stage_actor(status, frappe.session.user, employee_doc)
+		actor = _leave_stage_actor(status, frappe.session.user, employee_doc, name=doc.name)
 		return {"can_approve": bool(actor), "stage": status}
 	except Exception:
 		frappe.log_error(frappe.get_traceback(), "JEW HRMS can_i_approve_this_leave failed")
@@ -4631,7 +5552,7 @@ def approve_leave(name=None, remarks=None):
 		return _fail("This leave is already finalised.", "already_finalised")
 	employee_doc = frappe.get_doc("Employee", doc.employee)
 	user = frappe.session.user
-	actor = _leave_stage_actor(status, user, employee_doc)
+	actor = _leave_stage_actor(status, user, employee_doc, name=doc.name)
 	if not actor:
 		return _fail("You cannot approve this leave at its current stage.", "permission_denied")
 	level_label, is_final = actor
@@ -4651,6 +5572,7 @@ def approve_leave(name=None, remarks=None):
 		_set_if_has(doc, "current_approval_level", next_level)
 		_set_if_has(doc, "owner_stage_started_on", now_datetime())
 		doc.status = "Open"
+		doc.flags.ignore_validate = True  # only moves the leave to the next approver; HRMS checks must not block it
 		doc.save(ignore_permissions=True)
 		_notify_stage_advance(doc, employee_doc, "Department Head", approver_name, next_status)
 		frappe.db.commit()
@@ -4663,6 +5585,7 @@ def approve_leave(name=None, remarks=None):
 		doc.jew_hrms_approval_status = APPROVAL_STATUSES["pending_hr"]
 		_set_if_has(doc, "current_approval_level", LEAVE_LEVELS["hr"])
 		doc.status = "Open"
+		doc.flags.ignore_validate = True  # only moves the leave to the next approver; HRMS checks must not block it
 		doc.save(ignore_permissions=True)
 		_notify_stage_advance(doc, employee_doc, "MD", approver_name, APPROVAL_STATUSES["pending_hr"])
 		frappe.db.commit()
@@ -4677,6 +5600,11 @@ def approve_leave(name=None, remarks=None):
 	doc.jew_hrms_approval_status = APPROVAL_STATUSES["approved"]
 	_set_if_has(doc, "current_approval_level", LEAVE_LEVELS["completed"])
 	doc.status = "Approved"
+	# Dept Head / sole approver has no submit right on Leave Application: without this the
+	# submit raised PermissionError mid-save and the fallback save hit a TimestampMismatch,
+	# so the decision was never stored (leave stayed Pending).
+	doc.flags.ignore_permissions = True
+	doc.validate_attendance = lambda: None  # approver decides even if the day already has a check-in (HRMS then marks it On Leave)
 	try:
 		if doc.docstatus == 0:
 			doc.submit()
@@ -4702,7 +5630,7 @@ def reject_leave(name=None, remarks=None):
 		return _fail("This leave is already finalised.", "already_finalised")
 	employee_doc = frappe.get_doc("Employee", doc.employee)
 	user = frappe.session.user
-	actor = _leave_stage_actor(status, user, employee_doc)
+	actor = _leave_stage_actor(status, user, employee_doc, name=doc.name)
 	if not actor:
 		return _fail("You cannot reject this leave at its current stage.", "permission_denied")
 	level_label = actor[0]
@@ -4724,6 +5652,11 @@ def reject_leave(name=None, remarks=None):
 	# "Rejected", not "Draft". Safe: HRMS's on_submit only deducts leave balance /
 	# touches Attendance when status == "Approved", and explicitly supports
 	# submitting a "Rejected" leave (its own on_submit only rejects Open/Cancelled).
+	# Dept Head / sole approver has no submit right on Leave Application: without this the
+	# submit raised PermissionError mid-save and the fallback save hit a TimestampMismatch,
+	# so the decision was never stored (leave stayed Pending).
+	doc.flags.ignore_permissions = True
+	doc.flags.ignore_validate = True  # a rejection must never be blocked by HRMS checks (attendance already marked, balance, ...)
 	try:
 		if doc.docstatus == 0:
 			doc.submit()
@@ -4764,6 +5697,8 @@ def get_on_leave_today(on_date=None):
 			continue
 		if not is_admin_access and not _can_manage_employee(r.employee):
 			continue
+		if not _in_hod_scope(r.employee):
+			continue
 		result.append({
 			"employee": r.employee,
 			"employee_name": r.employee_name or r.employee,
@@ -4795,6 +5730,8 @@ def categorise_leave(leave=None, category=None):
 	if not target or not frappe.db.exists("Leave Type", target):
 		return _fail("Unknown or missing leave type for this category.", "validation_error")
 	src = frappe.get_doc("Leave Application", leave)
+	if not _in_hod_scope(src.employee):
+		return _fail("You do not have permission for this employee.", "permission_denied")
 	if src.leave_type == target:
 		return _ok({"leave_application": src.name, "leave_type": target}, f"Already marked as {target}.")
 	payload = {
@@ -4910,7 +5847,7 @@ def save_shift_policy(**kwargs):
 
 @frappe.whitelist()
 def evaluate_attendance_policy(employee=None, attendance_date=None, in_time=None, out_time=None):
-	if employee and _is_approver():
+	if employee and _is_approver() and _in_hod_scope(employee):
 		doc = frappe.get_doc("Employee", employee)
 	else:
 		doc = _require_employee(employee) if employee else _get_current_employee()
@@ -4921,6 +5858,8 @@ def evaluate_attendance_policy(employee=None, attendance_date=None, in_time=None
 @frappe.whitelist()
 def mark_missing_out_regularization(employee=None, attendance_date=None):
 	_require_admin()
+	if employee and not _in_hod_scope(employee):
+		return _fail("You do not have permission for this employee.", "permission_denied")
 	employee_doc = frappe.get_doc("Employee", employee) if employee else _get_current_employee()
 	attendance_date = getdate(attendance_date or today())
 	checkins = frappe.get_list(
@@ -4939,6 +5878,45 @@ def mark_missing_out_regularization(employee=None, attendance_date=None):
 	return _ok({"regularization": None}, "No missing mark out found")
 
 
+def _approval_context(employee, att_date=None, month_stats=True):
+	"""Everything an approver (Department Head / HOD / HR) needs to judge a leave / late-early / regularization request at a glance:
+	who the employee is, the shift and its timing, the day's actual IN / OUT punches and this month's late / early / half-day record.
+	Best-effort - never raises."""
+	ctx = {}
+	try:
+		e = frappe.db.get_value("Employee", employee, ["designation", "department", "branch", "custom_project", "default_shift"], as_dict=True) or {}
+		proj = None
+		if e.get("custom_project"):
+			proj = frappe.db.get_value("Project", e.get("custom_project"), "project_name") or e.get("custom_project")
+		ctx.update({"ctx_designation": e.get("designation"), "ctx_department": e.get("department"), "ctx_branch": e.get("branch"), "ctx_project": proj})
+		shift = e.get("default_shift")
+		if shift:
+			label = shift
+			pol = frappe.db.get_value("JEW Shift Attendance Policy", {"shift_name": shift, "is_active": 1}, ["shift_start_time", "shift_end_time"], as_dict=True)
+			if pol:
+				st, en = _parse_time(pol.shift_start_time, None), _parse_time(pol.shift_end_time, None)
+				if st and en:
+					label = "{0} ({1} - {2})".format(shift, st.strftime("%H:%M"), en.strftime("%H:%M"))
+			ctx["ctx_shift"] = label
+		if att_date:
+			d = getdate(att_date)
+			rows = frappe.db.sql("select log_type, time from `tabEmployee Checkin` where employee=%s and date(time)=%s order by time", (employee, d), as_dict=True)
+			ins = [r.time for r in rows if r.log_type == "IN"]
+			outs = [r.time for r in rows if r.log_type == "OUT"]
+			ctx["ctx_punch_in"] = ins[0].strftime("%H:%M") if ins else None
+			ctx["ctx_punch_out"] = outs[-1].strftime("%H:%M") if outs else None
+		if month_stats:
+			d0 = getdate(att_date) if att_date else getdate(today())
+			first = d0.replace(day=1)
+			r = frappe.db.sql("select ifnull(sum(late_entry),0), ifnull(sum(early_exit),0), ifnull(sum(status='Half Day'),0), ifnull(sum(status='Absent'),0) "
+			                  "from tabAttendance where employee=%s and docstatus=1 and attendance_date between %s and %s", (employee, first, d0))
+			if r:
+				ctx["ctx_month"] = {"month": first.strftime("%b %Y"), "late": int(r[0][0]), "early": int(r[0][1]), "half_day": int(r[0][2]), "absent": int(r[0][3])}
+	except Exception:
+		pass
+	return ctx
+
+
 @frappe.whitelist()
 def get_regularizations(status="Pending"):
 	_require_approver()
@@ -4947,10 +5925,13 @@ def get_regularizations(status="Pending"):
 	filters = {}
 	if status:
 		filters["status"] = status
+	scope = _hod_scope()
+	if scope is not None:
+		filters["employee"] = ["in", sorted(scope) or ["__none__"]]
 	rows = frappe.get_list(
 		"JEW Attendance Regularization",
 		filters=filters,
-		fields=["name", "employee", "attendance_date", "issue_type", "in_time", "out_time", "working_hours", "policy_action", "status", "remarks"],
+		fields=["name", "employee", "attendance_date", "issue_type", "in_time", "out_time", "working_hours", "policy_action", "status", "remarks", "creation", "requested_by"],
 		order_by="attendance_date desc, modified desc",
 		limit_page_length=100,
 		ignore_permissions=True,
@@ -4966,6 +5947,9 @@ def get_regularizations(status="Pending"):
 		}
 	for r in rows:
 		r["employee_name"] = name_map.get(r.get("employee")) or r.get("employee")
+		r.update(_approval_context(r.get("employee"), r.get("attendance_date")))
+	rows = [r for r in rows if _sole_visible(r.get("employee"), name=r.get("name"))]   # sole-approver employees: only their approver sees the request
+	rows = [r for r in rows if _in_hod_scope(r.get("employee"))]   # HOD with the Admin role: only his own staff
 	return _ok({"regularizations": rows})
 
 
@@ -4977,13 +5961,16 @@ def get_regularization_detail(name=None):
 	if not name or not frappe.db.exists("JEW Attendance Regularization", name):
 		return _fail("Regularization request not found.", "not_found")
 	doc = frappe.get_doc("JEW Attendance Regularization", name)
+	if not _sole_visible(doc.employee, name=doc.name) or not _in_hod_scope(doc.employee):
+		return _fail("You do not have permission.", "permission_denied")
 	row = {
 		"name": doc.name, "employee": doc.employee, "attendance_date": doc.attendance_date,
 		"issue_type": doc.issue_type, "in_time": doc.in_time, "out_time": doc.out_time,
 		"working_hours": doc.working_hours, "policy_action": doc.policy_action,
-		"status": doc.status, "remarks": doc.remarks,
+		"status": doc.status, "remarks": doc.remarks, "creation": doc.creation, "requested_by": doc.requested_by,
 	}
 	row["employee_name"] = frappe.db.get_value("Employee", doc.employee, "employee_name") or doc.employee
+	row.update(_approval_context(doc.employee, doc.attendance_date))
 	return _ok({"regularization": row})
 
 
@@ -5081,6 +6068,10 @@ def decide_regularization(name=None, action=None, remarks=None, manual_in_time=N
 	if action not in REGULARIZATION_ATTENDANCE_OUTCOME:
 		return _fail("Invalid regularization action.", "validation_error")
 	doc = frappe.get_doc("JEW Attendance Regularization", name)
+	if not _sole_visible(doc.employee, name=doc.name):
+		return _fail("This employee's requests are decided only by their assigned approver.", "permission_denied")
+	if not _in_hod_scope(doc.employee):
+		return _fail("You do not have permission for this employee.", "permission_denied")
 	if action == "Rejected" and not remarks:
 		return _fail("Reject Reason required.", "reject_reason_required")
 
@@ -5126,9 +6117,14 @@ def decide_regularization(name=None, action=None, remarks=None, manual_in_time=N
 		doc.out_time = get_datetime(manual_out_time)
 	doc.status = action
 	doc.approved_by = frappe.session.user
-	doc.remarks = remarks
+	emp_reason = _employee_reason_of(doc.remarks)   # keep the employee's own reason next to the decision note
+	doc.remarks = "\n".join(x for x in (EMPLOYEE_REASON_PREFIX + emp_reason if emp_reason else "", remarks or "") if x) if emp_reason else remarks
 	doc.save(ignore_permissions=True)
 	att_status, late_entry, early_exit = REGULARIZATION_ATTENDANCE_OUTCOME[action]
+	# HR rule (site_config jew_regularization_always_present): whoever's regularization is accepted is marked PRESENT - the Late Coming /
+	# Early Going / Half Day choices stay on the request as the reason but never turn the day into a Half Day. LWP and Reject are unchanged.
+	if cint(_hr_rule("mark.always_present", frappe.conf.get("jew_regularization_always_present"))) and action in ("Marked Half Day", "Marked Late Coming", "Marked Early Going"):
+		att_status = "Present"
 	if att_status:
 		attendance_name = _sync_attendance_for_regularization_decision(doc, att_status, late_entry, early_exit)
 		if attendance_name and not doc.linked_attendance:
@@ -5153,18 +6149,34 @@ def _regularization_request_email_context(doc, employee_doc):
 	}
 
 
-def _send_regularization_request_email(doc, employee_doc):
+def _send_regularization_request_email(doc, employee_doc, reason_added=False):
 	"""Email HR that a self-service Attendance Regularization request is pending
-	their review. Best-effort — never breaks the request call."""
-	recipients = _hr_emails()
-	if not recipients:
-		return
-	ctx = _regularization_request_email_context(doc, employee_doc)
-	_send_template_email(recipients, "Attendance Regularization - HR Request", ctx, doc)
-	msg = "{0}: {1} on {2} needs your review.".format(
-		employee_doc.employee_name or employee_doc.name, doc.issue_type, _fmt_dmy(doc.attendance_date))
-	_desk_bell_notify(recipients, doc, msg + _reason_tail(doc.get("remarks")))
-	_notify_approver_employees(recipients, doc, "Regularization approval needed", _approval_details(doc, employee_doc, "your review"))
+	their review, and tell the employee's HOD (Department Head + the HOD of his project) in the app / Desk bell with the
+	whole request incl. the reason. reason_added=True: the employee just wrote the reason for a system-flagged problem.
+	Best-effort — never breaks the request call."""
+	sole = _sole_approver(doc.employee, doc.name)
+	recipients = [sole] if sole else _hr_emails()
+	who = employee_doc.employee_name or employee_doc.name
+	msg = ("{0} gave the reason for {1} on {2} - needs your review." if reason_added else "{0}: {1} on {2} needs your review.").format(
+		who, doc.issue_type, _fmt_dmy(doc.attendance_date))
+	reason_text = _employee_reason_of(doc.get("remarks")) or doc.get("remarks")
+	if recipients:
+		if not reason_added:
+			ctx = _regularization_request_email_context(doc, employee_doc)
+			_send_template_email(recipients, "Attendance Regularization - HR Request", ctx, doc)
+		_desk_bell_notify(recipients, doc, msg + _reason_tail(reason_text))
+		_notify_approver_employees(recipients, doc, "Regularization approval needed", _approval_details(doc, employee_doc, "your review"))
+	if sole:
+		return   # sole-approver employees: only that approver hears about it
+	low = {r.lower() for r in recipients if r}
+	hods = [h for h in _hod_emails_for(employee_doc) if h.lower() not in low]
+	if hods:
+		pending = _pending_with_text("JEW Attendance Regularization", doc, employee_doc)
+		hmsg = ("{0} (your staff) gave the reason for {1} on {2}." if reason_added else "{0} (your staff) asked for regularization: {1} on {2}.").format(
+			who, doc.issue_type, _fmt_dmy(doc.attendance_date))
+		_desk_bell_notify(hods, doc, hmsg + _reason_tail(reason_text))
+		_notify_approver_employees(hods, doc, "Regularization reason - your staff" if reason_added else "Regularization request - your staff",
+		                           _approval_details(doc, employee_doc, pending))
 
 
 @frappe.whitelist()
@@ -5180,6 +6192,10 @@ def request_attendance_regularization(attendance_date=None, issue_type=None, rea
 	employee = _get_current_employee()
 	if not attendance_date or not issue_type:
 		return _fail("Attendance date and issue type are required.", "validation_error")
+	_rule_block = _rules_fire("Regularization request", employee.name, lambda: _re().request_context(
+		employee.name, "regularization", attendance_date))
+	if _rule_block:
+		return _fail(_rule_block, "blocked_by_rule")
 	doc = frappe.new_doc("JEW Attendance Regularization")
 	doc.employee = employee.name
 	doc.attendance_date = attendance_date
@@ -5223,7 +6239,163 @@ def get_my_regularizations():
 		limit_page_length=100,
 		ignore_permissions=True,
 	)
-	return _ok({"regularizations": rows})
+	for r in rows:
+		r["pending_with"] = _pending_with_text("JEW Attendance Regularization", r, employee)
+	# Problems the SYSTEM flagged for this employee (missed punch, short hours ...) that still wait for HR: the employee
+	# can write the reason for each one here (add_regularization_reason) - it then goes to HR and his HOD with that reason.
+	own = {r["name"] for r in rows}
+	needs = frappe.get_list(
+		"JEW Attendance Regularization",
+		filters={"employee": employee.name, "status": "Pending", "attendance_date": [">=", add_days(today(), -45)]},
+		fields=["name", "attendance_date", "issue_type", "in_time", "out_time", "working_hours", "policy_action", "status", "remarks"],
+		order_by="attendance_date desc", limit_page_length=60, ignore_permissions=True,
+	)
+	needs = [r for r in needs if r["name"] not in own]
+	for r in needs:
+		r["employee_reason"] = _employee_reason_of(r.get("remarks"))
+		r["pending_with"] = _pending_with_text("JEW Attendance Regularization", r, employee)
+	return _ok({"regularizations": rows, "needs_reason": needs})
+
+
+EMPLOYEE_REASON_PREFIX = "Employee reason: "
+
+
+def _employee_reason_of(remarks):
+	for line in str(remarks or "").splitlines():
+		if line.startswith(EMPLOYEE_REASON_PREFIX):
+			return line[len(EMPLOYEE_REASON_PREFIX):].strip()
+	return ""
+
+
+@frappe.whitelist(methods=["POST"])
+def add_regularization_reason(name=None, reason=None):
+	"""Employee writes WHY for a problem the system flagged on his attendance (missed punch, short hours ...). Stored on the
+	request ("Employee reason: ..." line + timeline comment) and sent to HR and his HOD with the full details."""
+	import re
+	employee = _get_current_employee()
+	reason = re.sub(r"\s+", " ", str(reason or "")).strip()
+	if not name or not frappe.db.exists("JEW Attendance Regularization", name):
+		return _fail("Request not found.", "not_found")
+	if len(reason) < 3:
+		return _fail("Please write the reason.", "validation_error")
+	doc = frappe.get_doc("JEW Attendance Regularization", name)
+	if doc.employee != employee.name:
+		return _fail("You do not have permission.", "permission_denied")
+	if (doc.status or "Pending") != "Pending":
+		return _fail("This request has already been decided.", "invalid_status")
+	rest = [l for l in str(doc.remarks or "").splitlines() if l.strip() and not l.startswith(EMPLOYEE_REASON_PREFIX)]
+	doc.remarks = "\n".join([EMPLOYEE_REASON_PREFIX + reason[:500]] + rest)
+	doc.save(ignore_permissions=True)
+	try:
+		doc.add_comment("Comment", "Reason by employee: " + frappe.utils.escape_html(reason[:500]))
+	except Exception:
+		pass
+	frappe.db.commit()
+	try:
+		_send_regularization_request_email(doc, employee, reason_added=True)
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "JEW HRMS regularization reason notify failed")
+	return _ok({"name": doc.name}, "Reason sent")
+
+
+@frappe.whitelist()
+def get_my_decisions(month=None):
+	"""'Mere dwara kya diya gaya' - one month of everything the logged-in approver decided: leaves approved / rejected,
+	attendance he marked Present / Absent / Half Day, regularizations, Late / Early and On Duty requests he decided."""
+	import re
+	_require_login()
+	u = frappe.session.user
+	if not (_is_any_dept_head(u) or _can_access_admin(u) or _od_is_approver(u)):
+		return _fail("You do not have permission.", "permission_denied")
+	try:
+		first = getdate((month or today()[:7]) + "-01")
+	except Exception:
+		return _fail("Month must be YYYY-MM.", "validation_error")
+	last = get_last_day(first)
+	lo, hi = "{0} 00:00:00".format(first), "{0} 23:59:59".format(last)
+	me = list({u, frappe.db.get_value("User", u, "email") or u})
+	names = {}
+
+	def ename(emp):
+		if emp not in names:
+			names[emp] = frappe.db.get_value("Employee", emp, ["employee_name", "designation"], as_dict=True) or frappe._dict()
+		return names[emp]
+
+	def when(v):
+		return get_datetime(v).strftime("%d/%m/%Y %H:%M") if v else ""
+
+	out = {"leave": [], "attendance": [], "regularization": [], "late_early": [], "on_duty": []}
+	la = frappe.get_meta("Leave Application")
+	for by, on, stage in (("dept_head_approved_by", "dept_head_approved_on", "Department Head"), ("owner_approved_by", "owner_approved_on", "MD"),
+	                      ("hr_approved_by", "hr_approved_on", "HR")):
+		if not (la.has_field(by) and la.has_field(on)):
+			continue
+		for r in frappe.get_all("Leave Application", filters={by: ["in", me], on: ["between", [lo, hi]]},
+		                        fields=["name", "employee", "employee_name", "leave_type", "from_date", "to_date", "total_leave_days", "description", on + " as on"]):
+			out["leave"].append({"name": r.name, "employee": r.employee, "employee_name": r.employee_name, "designation": ename(r.employee).designation or "",
+				"action": "Approved", "stage": stage, "on": when(r.on), "what": "{0} · {1} to {2} ({3:g} d)".format(r.leave_type, _fmt_dmy(r.from_date), _fmt_dmy(r.to_date), flt(r.total_leave_days)),
+				"note": (r.description or "")[:200]})
+	if la.has_field("rejected_by"):
+		on = "rejection_date" if la.has_field("rejection_date") else "modified"
+		for r in frappe.get_all("Leave Application", filters={"rejected_by": ["in", me], on: ["between", [lo, hi]]},
+		                        fields=["name", "employee", "employee_name", "leave_type", "from_date", "to_date", "total_leave_days", on + " as on"] + (["reject_reason"] if la.has_field("reject_reason") else [])):
+			out["leave"].append({"name": r.name, "employee": r.employee, "employee_name": r.employee_name, "designation": ename(r.employee).designation or "",
+				"action": "Rejected", "stage": "", "on": when(r.on), "what": "{0} · {1} to {2} ({3:g} d)".format(r.leave_type, _fmt_dmy(r.from_date), _fmt_dmy(r.to_date), flt(r.total_leave_days)),
+				"note": (r.get("reject_reason") or "")[:200]})
+	if frappe.db.exists("DocType", "JEW Attendance Modification Log"):
+		for r in frappe.get_all("JEW Attendance Modification Log", filters={"modified_by_user": ["in", me], "modified_on": ["between", [lo, hi]]},
+		                        fields=["employee", "employee_name", "attendance_date", "previous_status", "new_status", "change_type", "remarks", "modified_on"], order_by="modified_on desc"):
+			out["attendance"].append({"employee": r.employee, "employee_name": r.employee_name, "designation": ename(r.employee).designation or "",
+				"action": r.new_status or "", "on": when(r.modified_on), "what": "{0}: {1} → {2}".format(_fmt_dmy(r.attendance_date), r.previous_status or "-", r.new_status or "-"),
+				"note": (r.remarks or "")[:200], "type": r.change_type or ""})
+	elif frappe.get_meta("Attendance").has_field("jew_manual_by"):
+		for r in frappe.get_all("Attendance", filters={"jew_manual_by": ["in", me], "jew_manual_on": ["between", [lo, hi]], "docstatus": 1},
+		                        fields=["employee", "employee_name", "attendance_date", "status", "jew_manual_from_status", "jew_manual_remark", "jew_manual_on"]):
+			out["attendance"].append({"employee": r.employee, "employee_name": r.employee_name, "designation": ename(r.employee).designation or "",
+				"action": r.status, "on": when(r.jew_manual_on), "what": "{0}: {1} → {2}".format(_fmt_dmy(r.attendance_date), r.jew_manual_from_status or "-", r.status),
+				"note": (r.jew_manual_remark or "")[:200], "type": ""})
+	for r in frappe.get_all("JEW Attendance Regularization", filters={"approved_by": ["in", me], "modified": ["between", [lo, hi]]},
+	                        fields=["name", "employee", "attendance_date", "issue_type", "status", "remarks", "modified"]):
+		out["regularization"].append({"name": r.name, "employee": r.employee, "employee_name": ename(r.employee).employee_name or r.employee, "designation": ename(r.employee).designation or "",
+			"action": "Rejected" if r.status == "Rejected" else (r.status or ""), "on": when(r.modified), "what": "{0}: {1}".format(_fmt_dmy(r.attendance_date), r.issue_type),
+			"note": (r.remarks or "")[:200]})
+	for by, on, stage in (("dept_head_approved_by", "dept_head_approved_on", "Department Head"), ("hr_approved_by", "hr_approved_on", "HR")):
+		for r in frappe.get_all("JEW Late Early Application", filters={by: ["in", me], on: ["between", [lo, hi]]},
+		                        fields=["name", "employee", "employee_name", "application_type", "application_date", "status", "remarks", "hr_approved_by", on + " as on"]):
+			rejected = r.status == "Rejected" and (stage == "HR" or not r.hr_approved_by)
+			out["late_early"].append({"name": r.name, "employee": r.employee, "employee_name": r.employee_name, "designation": ename(r.employee).designation or "",
+				"action": "Rejected" if rejected else "Approved", "stage": stage, "on": when(r.on), "what": "{0} · {1}".format(r.application_type, _fmt_dmy(r.application_date)),
+				"note": (r.remarks or "")[:200]})
+	full = frappe.db.get_value("User", u, "full_name") or u
+	for c in frappe.get_all("Comment", filters={"reference_doctype": "Attendance Request", "comment_type": "Info", "owner": ["in", me],
+	                                            "content": ["like", "On Duty %"], "creation": ["between", [lo, hi]]},
+	                        fields=["reference_name", "content", "creation"]):
+		r = frappe.db.get_value("Attendance Request", c.reference_name, ["employee", "employee_name", "from_date", "to_date"], as_dict=True)
+		if not r:
+			continue
+		txt = re.sub(r"<[^>]+>", " ", c.content or "")
+		action = "Rejected" if " Rejected by " in txt else "Approved"
+		out["on_duty"].append({"name": c.reference_name, "employee": r.employee, "employee_name": r.employee_name, "designation": ename(r.employee).designation or "",
+			"action": action, "on": when(c.creation), "what": "On Duty · {0} to {1}".format(_fmt_dmy(r.from_date), _fmt_dmy(r.to_date)),
+			"note": txt.split("Remarks:", 1)[1].strip()[:200] if "Remarks:" in txt else ""})
+	for k in out:
+		out[k].sort(key=lambda x: datetime.strptime(x["on"], "%d/%m/%Y %H:%M") if x.get("on") else datetime.min, reverse=True)
+	att = out["attendance"]
+	summary = {
+		"leave_approved": sum(1 for x in out["leave"] if x["action"] == "Approved"),
+		"leave_rejected": sum(1 for x in out["leave"] if x["action"] == "Rejected"),
+		"marked_present": sum(1 for x in att if x["action"] == "Present"),
+		"marked_absent": sum(1 for x in att if x["action"] == "Absent"),
+		"marked_half_day": sum(1 for x in att if x["action"] == "Half Day"),
+		"marked_other": sum(1 for x in att if x["action"] not in ("Present", "Absent", "Half Day")),
+		"regularization_approved": sum(1 for x in out["regularization"] if x["action"] != "Rejected"),
+		"regularization_rejected": sum(1 for x in out["regularization"] if x["action"] == "Rejected"),
+		"late_early_approved": sum(1 for x in out["late_early"] if x["action"] == "Approved"),
+		"late_early_rejected": sum(1 for x in out["late_early"] if x["action"] == "Rejected"),
+		"on_duty_approved": sum(1 for x in out["on_duty"] if x["action"] == "Approved"),
+		"on_duty_rejected": sum(1 for x in out["on_duty"] if x["action"] == "Rejected"),
+	}
+	return _ok({"month": str(first)[:7], "user_name": full, "summary": summary, **out})
 
 
 # ---------------------------------------------------------------------------
@@ -5361,9 +6533,10 @@ def _create_monthly_salary_slip(abs_report, emp_row, from_date, to_date, days):
 		fields=["name", "salary_component"],
 	)
 	gross_pay = 0.0
+	full_pay = _full_pay_components()
 	for d in detail_rows:
 		gross_amt = flt(sim["earnings"].get(d.salary_component, 0))
-		if d.salary_component == "Tiffin Allowance":
+		if d.salary_component in full_pay:
 			earned = gross_amt
 		else:
 			earned = flt(gross_amt * days_paid / working_days) if working_days else 0.0
@@ -5393,6 +6566,8 @@ def _create_monthly_salary_slip(abs_report, emp_row, from_date, to_date, days):
 		"net_pay": net_pay,
 		"rounded_total": round(net_pay),
 	}, update_modified=False)
+	if _np26_on():
+		_np26_add_nhd_to_slip(slip.name, emp_row.name, from_date, to_date, sim, working_days)
 	return slip.name, None
 
 
@@ -5404,6 +6579,8 @@ def preview_monthly_salary_slip_generation(from_date=None, to_date=None):
 	submitting run happens, whether that's this month's scheduled run or a
 	one-off manual call for a past period."""
 	_require_admin()
+	if _hod_scope() is not None:
+		return _fail("You do not have permission.", "permission_denied")   # company-wide salary run: not for an HOD
 	from_date = getdate(from_date) if from_date else None
 	to_date = getdate(to_date) if to_date else None
 	if not from_date or not to_date:
@@ -5422,6 +6599,8 @@ def generate_monthly_salary_slips(from_date=None, to_date=None):
 	both by HR (manually, from the admin panel) and by the month-end scheduled
 	job (see hooks.py's "cron" entry)."""
 	_require_admin()
+	if _hod_scope() is not None:
+		return _fail("You do not have permission.", "permission_denied")   # company-wide salary run: not for an HOD
 	from_date = getdate(from_date) if from_date else None
 	to_date = getdate(to_date) if to_date else None
 	if not from_date or not to_date:
@@ -5502,6 +6681,10 @@ def run_month_end_salary_slip_generation():
 	"last day of month" cron trigger."""
 	if getdate(add_days(today(), 1)).day != 1:
 		return
+	try:
+		run_sunday_default_present(days_back=35)   # every finished Sunday of the month must have its default Present before slips are built
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "JEW HRMS Sunday default Present before month-end failed")
 	from_date, to_date = _default_salary_slip_period()
 	generate_monthly_salary_slips(from_date=from_date, to_date=to_date)
 
@@ -5557,9 +6740,41 @@ def _employee_current_salary_structure(employee):
 	return gross, ssa
 
 
+# HR Rules Center: PT slabs [[gross from, gross to (None = and above), PT, PT in March], ...]. With the default slabs the
+# formula text stays EXACTLY the constant above, so salary structures are not rewritten for nothing.
+DEFAULT_PT_SLABS = [[0, 18750, 0, 0], [18751, 25000, 125, 125], [25001, 33333, 167, 167], [33334, None, 208, 212]]
+
+
+def _pt_slabs():
+	s = _hr_rule("pay.pt", DEFAULT_PT_SLABS)
+	try:
+		s = [[flt(a), (None if b in (None, "") else flt(b)), flt(c), flt(d)] for a, b, c, d in s]
+	except Exception:
+		return DEFAULT_PT_SLABS
+	return s or DEFAULT_PT_SLABS
+
+
+def _pt_formula():
+	slabs = _pt_slabs()
+	if [[flt(a), (None if b is None else flt(b)), flt(c), flt(d)] for a, b, c, d in DEFAULT_PT_SLABS] == slabs:
+		return PROFESSIONAL_TAX_FORMULA
+	expr = None
+	for _frm, to, amt, mar in reversed(slabs):
+		val = "({0} if getdate(posting_date).month == 3 else {1})".format(mar, amt) if mar != amt else "{0}".format(amt)
+		expr = val if (expr is None or to is None) else "({0} if gross_pay <= {1} else {2})".format(val, to, expr)
+	return expr or PROFESSIONAL_TAX_FORMULA
+
+
+def _full_pay_components():
+	"""Salary components paid in full regardless of attendance (Rules Center: Payroll → Components paid in full)."""
+	v = _hr_rule("pay.full", "Tiffin Allowance")
+	names = v if isinstance(v, (list, tuple)) else str(v or "").split(",")
+	return {str(x).strip() for x in names if str(x).strip()} or {"Tiffin Allowance"}
+
+
 def _evaluate_professional_tax(gross_pay):
 	from frappe.utils import getdate
-	return eval(PROFESSIONAL_TAX_FORMULA, {"getdate": getdate, "gross_pay": flt(gross_pay), "posting_date": today()})
+	return eval(_pt_formula(), {"getdate": getdate, "gross_pay": flt(gross_pay), "posting_date": today()})
 
 
 def _sync_salary_structure_deduction(structure_name, component, applicable, amount=None, formula=None):
@@ -5606,7 +6821,7 @@ def sync_employee_statutory_deductions(doc, method=None):
 
 		if not structure:
 			return
-		_sync_salary_structure_deduction(structure, "Professional Tax", bool(doc.get("professional_tax_applicable")), formula=PROFESSIONAL_TAX_FORMULA)
+		_sync_salary_structure_deduction(structure, "Professional Tax", bool(doc.get("professional_tax_applicable")), formula=_pt_formula())
 		_sync_salary_structure_deduction(structure, "Provident Fund", bool(doc.get("pf_applicable")), amount=doc.get("pf_amount"))
 		_sync_salary_structure_deduction(structure, "TDS", bool(doc.get("tds_applicable")), amount=doc.get("tds_amount"))
 	except Exception:
@@ -5648,6 +6863,8 @@ def request_on_duty(from_date=None, to_date=None, explanation=None, full_day=1, 
 	employee = _get_current_employee()
 	if not from_date or not to_date:
 		return _fail("From date and to date are required.", "validation_error")
+	if not str(explanation or "").strip():
+		return _fail("Please write where / why you are on duty.", "reason_required")
 	from_dt, to_dt = getdate(from_date), getdate(to_date)
 	if from_dt > to_dt:
 		return _fail("From date cannot be after To date.", "validation_error")
@@ -5668,6 +6885,10 @@ def request_on_duty(from_date=None, to_date=None, explanation=None, full_day=1, 
 		"to_date": [">=", from_dt], "from_date": ["<=", to_dt],
 	}):
 		return _fail("You already have an On Duty / Work From Home request overlapping these dates.", "duplicate_request")
+	_rule_block = _rules_fire("On Duty request", employee.name, lambda: _re().request_context(
+		employee.name, "od", from_dt, to_dt, not is_full_day, at_time=from_time))
+	if _rule_block:
+		return _fail(_rule_block, "blocked_by_rule")
 	doc = frappe.new_doc("Attendance Request")
 	doc.employee = employee.name
 	doc.company = employee.get("company")
@@ -5713,7 +6934,7 @@ def _generate_on_duty_email_action_token(doc, user):
 		"jew_email_action_token": token,
 		"jew_email_action_token_user": user or "",
 		"jew_email_action_token_stage": doc.jew_od_status,
-		"jew_email_action_token_expiry": add_to_date(now_datetime(), days=EMAIL_ACTION_TOKEN_VALIDITY_DAYS),
+		"jew_email_action_token_expiry": add_to_date(now_datetime(), days=cint(_hr_rule("appr.link", EMAIL_ACTION_TOKEN_VALIDITY_DAYS))),
 	}, update_modified=False)
 	return token
 
@@ -5747,9 +6968,28 @@ OD_SPECIAL_APPROVER_EMPLOYEES = {"HR-EMP-00732", "HR-EMP-00581", "HR-EMP-00130",
 def _od_final_approver_emails(employee_doc):
 	"""Who gives the FINAL On Duty approval: sunil.surana for the special field
 	staff above, otherwise the HR pool."""
+	if _sole_approver(employee_doc.name):
+		return [_sole_approver(employee_doc.name)]
 	if employee_doc.name in OD_SPECIAL_APPROVER_EMPLOYEES:
 		return [OD_SPECIAL_APPROVER_EMAIL]
 	return _hr_emails()
+
+
+# NP2/6J rule: every On Duty / Field Duty request of an NP2 or 6J employee is approved by the configured approver(s)
+# (site_config "jew_od_approvers", e.g. ["jhabharat985@gmail.com"] = Bharat Jha) in ONE step - no Department Head / HR stage.
+def _od_approver_emails():
+	return [str(x).lower() for x in (_hr_rule("appr.od_approvers", frappe.conf.get("jew_od_approvers")) or [])] if _np26_on() else []
+
+
+def _od_is_approver(user=None):
+	u = str(user or frappe.session.user).lower()
+	em = str(frappe.db.get_value("User", user or frappe.session.user, "email") or u).lower()
+	a = _od_approver_emails()
+	return u in a or em in a
+
+
+def _od_np26_employee(employee):
+	return bool(_od_approver_emails()) and _np26_is_site_employee(employee)
 
 
 def _od_initial_stage(employee_doc):
@@ -5758,6 +6998,8 @@ def _od_initial_stage(employee_doc):
 	special field staff). If the employee has no Department Head, or their Department
 	Head IS the final approver, the Dept Head stage is skipped so the same person is
 	never asked to approve the one request twice."""
+	if _od_np26_employee(employee_doc.name):
+		return "Pending", _od_approver_emails()
 	finals = _od_final_approver_emails(employee_doc) or []
 	dh = _employee_dept_head_email(employee_doc)
 	if dh and dh.lower() not in [e.lower() for e in finals]:
@@ -5767,6 +7009,8 @@ def _od_initial_stage(employee_doc):
 
 def _od_stage_recipients(doc, employee_doc):
 	"""Approver email(s) for the On Duty request's CURRENT stage."""
+	if _od_np26_employee(employee_doc.name):
+		return _od_approver_emails()
 	if doc.jew_od_status == "Pending Dept Head":
 		dh = _employee_dept_head_email(employee_doc)
 		return [dh] if dh else []
@@ -5853,17 +7097,25 @@ def get_my_on_duty():
 		fields=["name", "from_date", "to_date", "explanation", "jew_od_status", "jew_od_remarks", "docstatus", "half_day", "half_day_date", "custom_half_day_type"],
 		order_by="from_date desc, modified desc", limit_page_length=100, ignore_permissions=True,
 	)
+	for r in rows:
+		r["pending_with"] = _pending_with_text("Attendance Request", r, employee)
 	return _ok({"requests": rows})
 
 
 @frappe.whitelist()
 def get_pending_on_duty():
-	_require_admin()
+	_require_login()
+	is_adm, is_app = _can_access_admin(), _od_is_approver()
+	if not (is_adm or is_app):
+		frappe.throw(_("Permission denied"), frappe.PermissionError)
 	rows = frappe.get_list(
 		"Attendance Request", filters={"jew_od_status": ["in", ["Pending Dept Head", "Pending"]], "docstatus": 0},
 		fields=["name", "employee", "employee_name", "from_date", "to_date", "explanation", "half_day", "half_day_date", "custom_half_day_type"],
 		order_by="from_date asc, modified desc", limit_page_length=100, ignore_permissions=True,
 	)
+	# NP2/6J requests belong to the On Duty approver only; HR/admin keeps everything else
+	rows = [r for r in rows if (is_app and _od_np26_employee(r["employee"])) or (is_adm and not _od_np26_employee(r["employee"]))]
+	rows = [r for r in rows if _in_hod_scope(r["employee"])]   # HOD with the Admin role: only his own staff
 	for r in rows:
 		r["employee_name"] = r.get("employee_name") or frappe.db.get_value("Employee", r["employee"], "employee_name")
 	return _ok({"requests": rows})
@@ -5873,7 +7125,15 @@ def get_pending_on_duty():
 def decide_on_duty(name=None, action=None, remarks=None):
 	"""App pending-OD screen action (admin/HR). Email one-click actions by a stage
 	approver go through _decide_on_duty directly (see confirm_on_duty_email_action)."""
+	_require_login()
+	req_emp = frappe.db.get_value("Attendance Request", name, "employee") if name else None
+	if req_emp and _od_np26_employee(req_emp):
+		if not _od_is_approver():
+			return _fail("Only the On Duty approver (Bharat Jha) can approve or reject an NP2 / 6J On Duty request.", "permission_denied")
+		return _decide_on_duty(name=name, action=action, remarks=remarks, acting_user=frappe.session.user, via_admin=False)
 	_require_admin()
+	if req_emp and not _in_hod_scope(req_emp):
+		return _fail("You do not have permission for this employee.", "permission_denied")
 	return _decide_on_duty(name=name, action=action, remarks=remarks, acting_user=frappe.session.user, via_admin=True)
 
 
@@ -5903,6 +7163,8 @@ def _decide_on_duty(name=None, action=None, remarks=None, acting_user=None, via_
 		if not acting_user or acting_user.lower() not in allowed:
 			return _fail("You are not the approver for this request.", "permission_denied")
 	date_range = "{0} to {1}".format(_fmt_dmy(doc.from_date), _fmt_dmy(doc.to_date))
+	if _od_np26_employee(doc.employee):
+		doc.add_comment("Info", "On Duty {0} by {1}. Remarks: {2}".format(action, _user_display_name(acting_user or frappe.session.user), remarks or "-"))   # approval history
 	if action == "Rejected":
 		doc.jew_od_status = "Rejected"
 		doc.jew_od_remarks = remarks
@@ -5910,7 +7172,7 @@ def _decide_on_duty(name=None, action=None, remarks=None, acting_user=None, via_
 		frappe.db.commit()
 		_safe_insert_notification(doc.employee, "On Duty request updated", f"On Duty {date_range}: Rejected", "Info", "Attendance Request", doc.name)
 		return _ok({"name": doc.name, "status": "Rejected"}, "On Duty request rejected.")
-	if status == "Pending Dept Head":
+	if status == "Pending Dept Head" and not _od_np26_employee(doc.employee):   # NP2/6J: one step, the approver decides finally
 		# Department Head approved -> forward to the final approver (HR / Sunil).
 		doc.jew_od_status = "Pending"
 		if remarks:
@@ -5962,6 +7224,7 @@ def get_approvers_overview():
 	via a backend script - a wrong role assignment (e.g. someone holding JEW HRMS
 	Owner/HR by mistake) shows up here immediately."""
 	_require_admin()
+	scope = _hod_scope()   # HOD with the Admin role: only the Department Heads / teams of his own staff
 
 	def _users_for_role(role):
 		rows = []
@@ -5984,6 +7247,8 @@ def get_approvers_overview():
 		filters={"status": "Active", "custom_dept_head_email": ["!=", ""]},
 		fields=["name", "employee_name", "custom_dept_head_email"],
 	)
+	if scope is not None:
+		dept_head_rows = [e for e in dept_head_rows if e.name in scope]
 	grouped = {}
 	for e in dept_head_rows:
 		grouped.setdefault(e.custom_dept_head_email, []).append({"employee": e.name, "employee_name": e.employee_name or e.name})
@@ -6032,6 +7297,9 @@ def get_employee_list(search=None, limit=0, team_only=0):
 		if own and own.name not in team:
 			team.append(own.name)
 		filters["name"] = ["in", team or ["__none__"]]
+	scope = _hod_scope()
+	if is_admin_access and not restrict_to_team and scope is not None:
+		filters["name"] = ["in", sorted(scope) or ["__none__"]]   # HOD with the Admin role: only his own staff
 	or_filters = None
 	if search:
 		search_text = f"%{str(search).strip()}%"
@@ -6046,19 +7314,21 @@ def get_employee_list(search=None, limit=0, team_only=0):
 		"Employee",
 		filters=filters,
 		or_filters=or_filters,
-		fields=["name", "employee_name", "department", "designation", "user_id"],
+		fields=["name", "employee_name", "department", "designation", "user_id", "custom_project"],
 		order_by="employee_name asc",
 		limit_page_length=limit or 0,
 		ignore_permissions=True,
 	)
+	project_names = {p.name: p.project_name for p in frappe.get_all("Project", fields=["name", "project_name"])}
 	for employee in employees:
+		employee.project = project_names.get(employee.custom_project, employee.custom_project or "")
 		face = _active_face(employee.name)
 		employee.face_registered = bool(face)
 		employee.face_last_updated_on = face.last_updated_on if face else None
 		employee.location_count = len(_assigned_locations(employee.name))
 		employee.value = employee.name
 		employee.label = employee.employee_name or employee.name
-		employee.description = " · ".join([part for part in [employee.name, employee.department, employee.designation] if part])
+		employee.description = " · ".join([part for part in [employee.name, employee.designation, employee.project or employee.department] if part])
 	return {"ok": True, "success": True, "message": "success", "code": "success", "error": None, "employees": employees, "data": [_employee_option(employee) for employee in employees], "count": len(employees), "roles": list(_roles())}
 
 
@@ -6135,7 +7405,7 @@ def _generate_late_early_email_action_token(doc, user):
 		"email_action_token": token,
 		"email_action_token_user": user or "",
 		"email_action_token_stage": doc.status,
-		"email_action_token_expiry": add_to_date(now_datetime(), days=EMAIL_ACTION_TOKEN_VALIDITY_DAYS),
+		"email_action_token_expiry": add_to_date(now_datetime(), days=cint(_hr_rule("appr.link", EMAIL_ACTION_TOKEN_VALIDITY_DAYS))),
 	}, update_modified=False)
 	return token
 
@@ -6281,10 +7551,11 @@ def apply_late_early(application_type=None, application_date=None, expected_time
 	# type per month — reject the request outright rather than letting it go to the
 	# Department Head. (Separately, LATE_EARLY_HALF_DAY_THRESHOLD still applies at
 	# decision time against the combined auto-detected + self-service count.)
+	request_cap = cint(_hr_rule("late.req_cap", LATE_EARLY_MONTHLY_REQUEST_CAP, employee.name))
 	existing_count = _late_early_application_count(employee.name, application_type, application_date)
-	if existing_count >= LATE_EARLY_MONTHLY_REQUEST_CAP:
+	if existing_count >= request_cap:
 		return _fail(
-			"You have already used {0} {1} requests this month.".format(LATE_EARLY_MONTHLY_REQUEST_CAP, application_type),
+			"You have already used {0} {1} requests this month.".format(request_cap, application_type),
 			"monthly_cap_exceeded",
 		)
 	if frappe.db.exists("JEW Late Early Application", {
@@ -6294,6 +7565,10 @@ def apply_late_early(application_type=None, application_date=None, expected_time
 		"status": ["in", list(LATE_EARLY_ACTIVE_STATUSES)],
 	}):
 		return _fail("You already have a {0} application for this date.".format(application_type), "duplicate_application")
+	_rule_block = _rules_fire("Late / early request", employee.name, lambda: _re().request_context(
+		employee.name, "late_early", application_date, at_time=expected_time))
+	if _rule_block:
+		return _fail(_rule_block, "blocked_by_rule")
 	doc = frappe.get_doc({
 		"doctype": "JEW Late Early Application",
 		"employee": employee.name,
@@ -6326,6 +7601,8 @@ def get_my_late_early(month=None):
 		limit_page_length=100,
 		ignore_permissions=True,
 	)
+	for r in rows:
+		r["pending_with"] = _pending_with_text("JEW Late Early Application", r, employee)
 	return _ok({"applications": rows})
 
 
@@ -6425,6 +7702,21 @@ def _auto_cancel_unneeded_late_early(employee_doc, application_type, in_time=Non
 		return []  # no policy configured - cannot judge, leave the request alone
 	if any(i.get("issue_type") == application_type for i in (result.get("issues") or [])):
 		return []  # genuinely late / early: the request is still needed
+	# The Late Coming / Early Going FLAG grace (e.g. 90 / 60 min) is far wider than the real office timing. For the auto-cancel the
+	# employee is "on time" only if the punch is inside the strict window: IN within the login grace of shift start, OUT within the
+	# logout grace of shift end (e.g. 18:30 shift, 15 min grace -> OUT must be 18:15 or later). Leaving at 17:36 is an early going.
+	try:
+		pol = _get_active_policy(employee=employee_doc.name, shift=employee_doc.get("default_shift"))
+		if pol:
+			st, en = _parse_time(pol.shift_start_time, None), _parse_time(pol.shift_end_time, None)
+			if st and en and en <= st and en.hour < 12:
+				en = en.replace(hour=en.hour + 12)   # end typed as 5:00 for a 17:00 finish (e.g. General shift)
+			if st and en and en > st:
+				strict = (datetime.combine(day, st) + timedelta(minutes=int(pol.get("attendance_login_grace_minute") or 0))) if is_late 					else (datetime.combine(day, en) - timedelta(minutes=int(pol.get("attendance_logout_grace_minute") or 0)))
+				if (is_late and punch > strict) or ((not is_late) and punch < strict):
+					return []
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "JEW HRMS late/early auto-cancel strict window check failed")
 	at = punch.strftime("%H:%M")
 	cancelled = []
 	for name in names:
@@ -6492,6 +7784,15 @@ def _dept_head_team(user=None):
 	return frappe.get_all("Employee", filters={"status": "Active", "custom_dept_head_email": ["in", list({uemail, u})]}, pluck="name")
 
 
+def _enrich_late_early_rows(rows):
+	for r in rows:
+		r.update(_approval_context(r.get("employee"), r.get("application_date")))
+		try:
+			r["ctx_month_late_early"] = _late_early_combined_count(r.get("employee"), r.get("application_date"), r.get("name"))
+		except Exception:
+			pass
+
+
 @frappe.whitelist()
 def get_pending_late_early():
 	"""Late/Early approval is STRICT Department Head only — each dept head sees only
@@ -6505,11 +7806,12 @@ def get_pending_late_early():
 	rows = frappe.get_list(
 		"JEW Late Early Application",
 		filters={"status": "Pending", "employee": ["in", team]},
-		fields=["name", "employee", "employee_name", "application_type", "application_date", "expected_time", "shift_name", "reason", "status"],
+		fields=["name", "employee", "employee_name", "application_type", "application_date", "expected_time", "shift_name", "reason", "status", "creation"],
 		order_by="application_date asc, modified desc",
 		limit_page_length=100,
 		ignore_permissions=True,
 	)
+	_enrich_late_early_rows(rows)
 	return _ok({"applications": rows})
 
 
@@ -6525,11 +7827,12 @@ def get_pending_late_early_hr():
 	rows = frappe.get_list(
 		"JEW Late Early Application",
 		filters={"status": "Pending HR"},
-		fields=["name", "employee", "employee_name", "application_type", "application_date", "expected_time", "shift_name", "reason", "status", "dept_head_approved_by", "dept_head_approved_on"],
+		fields=["name", "employee", "employee_name", "application_type", "application_date", "expected_time", "shift_name", "reason", "status", "dept_head_approved_by", "dept_head_approved_on", "creation"],
 		order_by="application_date asc, modified desc",
 		limit_page_length=100,
 		ignore_permissions=True,
 	)
+	_enrich_late_early_rows(rows)
 	return _ok({"applications": rows})
 
 
@@ -6583,7 +7886,7 @@ def decide_late_early(name=None, decision=None, remarks=None):
 	employee_doc = frappe.get_doc("Employee", doc.employee)
 
 	if doc.status == "Pending":
-		if not _is_dept_head_of(frappe.session.user, employee_doc):
+		if not _is_dept_head_of(frappe.session.user, employee_doc) and not _is_sole_approver_user(doc.employee, name=doc.name):
 			return _fail("You do not have permission.", "permission_denied")
 		if decision == "Rejected" and not remarks:
 			return _fail("Reject Reason required.", "reject_reason_required")
@@ -6592,6 +7895,11 @@ def decide_late_early(name=None, decision=None, remarks=None):
 		doc.reviewed_by = frappe.session.user
 		doc.reviewed_on = doc.dept_head_approved_on
 		doc.remarks = remarks
+		if decision == "Approved" and _sole_approver(doc.employee, doc.name):
+			# sole approver's approval is final: run the final (HR-stage) block below with his decision
+			doc.status = "Pending HR"
+			doc.save(ignore_permissions=True)
+			return decide_late_early(name=name, decision=decision, remarks=remarks)
 		if decision == "Approved":
 			doc.status = "Pending HR"
 			doc.save(ignore_permissions=True)
@@ -6607,7 +7915,7 @@ def decide_late_early(name=None, decision=None, remarks=None):
 		return _ok({"name": doc.name, "status": doc.status}, "Application updated")
 
 	if doc.status == "Pending HR":
-		if not _is_workflow_hr():
+		if not (_is_workflow_hr() and not _sole_approver(doc.employee, doc.name)) and not _is_sole_approver_user(doc.employee, name=doc.name):
 			return _fail("You do not have permission.", "permission_denied")
 		if decision == "Rejected" and not remarks:
 			return _fail("Reject Reason required.", "reject_reason_required")
@@ -6618,7 +7926,7 @@ def decide_late_early(name=None, decision=None, remarks=None):
 		doc.remarks = remarks
 		doc.status = decision
 		doc.save(ignore_permissions=True)
-		if decision == "Approved" and _late_early_combined_count(doc.employee, doc.application_date) >= LATE_EARLY_HALF_DAY_THRESHOLD:
+		if decision == "Approved" and _late_early_combined_count(doc.employee, doc.application_date) >= cint(_hr_rule("late.combined", LATE_EARLY_HALF_DAY_THRESHOLD, doc.employee)):
 			_mark_half_day_for_late_early(doc.employee, doc.application_date)
 		_safe_insert_notification(doc.employee, "Late/Early application updated", f"{doc.application_type} on {doc.application_date}: {decision}", "Info", "JEW Late Early Application", doc.name)
 		_send_late_early_decision_email(doc, employee_doc, decision)
@@ -6674,7 +7982,7 @@ def hr_update_salary_slip_amounts(salary_slip=None, earnings=None, deductions=No
 	HR roles only; every change is recorded on the slip's timeline."""
 	roles = set(_roles())
 	allowed = {"HR Manager", "HR User", "System Manager", "JEW HRMS HR", "JEW HRMS Admin", "JEW HRMS Owner"}
-	if not (roles & allowed):
+	if not (roles & allowed) or _hod_scope() is not None:
 		frappe.throw(_("You are not permitted to edit salary amounts."))
 	if not salary_slip or not frappe.db.exists("Salary Slip", salary_slip):
 		frappe.throw(_("Salary Slip not found."))
@@ -6780,7 +8088,7 @@ def _daily_staff_attendance_rows(date_value):
 	end = "{0} 23:59:59".format(d)
 	rows = []
 	sn = 0
-	for emp in DAILY_STAFF_ATTENDANCE_EMPLOYEES:
+	for emp in _rule_list("n.daily_emp", DAILY_STAFF_ATTENDANCE_EMPLOYEES):
 		info = frappe.db.get_value(
 			"Employee", emp,
 			["employee_name", "default_shift", "attendance_device_id", "status"],
@@ -6884,7 +8192,7 @@ def send_daily_staff_attendance(for_date=None, test_recipient=None):
 	if test_recipient:
 		recipients = [test_recipient]
 	else:
-		recipients = list(dict.fromkeys(list(DAILY_STAFF_ATTENDANCE_EXTRA_RECIPIENTS)))
+		recipients = list(dict.fromkeys(_rule_list("n.daily_to", DAILY_STAFF_ATTENDANCE_EXTRA_RECIPIENTS)))
 	recipients = [r for r in recipients if r]
 	if not recipients:
 		frappe.log_error("No recipients for daily staff attendance", "JEW HRMS daily attendance")
@@ -6908,7 +8216,7 @@ def send_birthday_hr_notice():
 	site that has this app installed)."""
 	if frappe.local.site != "jewipl.duxdigitech.in":
 		return
-	recipients = ["kavita.kochle@thesvsgroup.org"]
+	recipients = _rule_list("n.bday", ["kavita.kochle@thesvsgroup.org"])
 	from hrms.controllers.employee_reminders import get_employees_having_an_event_today
 	by_company = get_employees_having_an_event_today("birthday")
 	rows = []

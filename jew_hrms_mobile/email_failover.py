@@ -23,6 +23,7 @@ import os
 from logging.handlers import RotatingFileHandler
 
 import frappe
+from jew_hrms_mobile.rules import live as _hr_live
 from frappe.email.doctype.email_queue.email_queue import EmailQueue
 
 LIMIT_COOLDOWN_SECONDS = 3600
@@ -51,7 +52,7 @@ def _cache():
 
 
 def _pool():
-	pool = frappe.conf.get("jew_smtp_failover") or []
+	pool = _hr_live("n.failover", frappe.conf.get("jew_smtp_failover")) or []
 	if isinstance(pool, (list, tuple)):
 		pool = [p for p in pool if p]
 		if len(pool) >= 2:

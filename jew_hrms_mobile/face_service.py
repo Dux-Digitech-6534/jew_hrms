@@ -5,6 +5,7 @@ import tempfile
 import traceback
 
 import frappe
+from jew_hrms_mobile.rules import live as _hr_live
 from frappe import _
 
 
@@ -69,7 +70,7 @@ def _face_recognition():
 
 def _face_tolerance():
 	try:
-		return float(frappe.conf.get("jew_hrms_face_tolerance", DEFAULT_FACE_TOLERANCE))
+		return float(_hr_live("a.tol", frappe.conf.get("jew_hrms_face_tolerance", DEFAULT_FACE_TOLERANCE)))
 	except Exception:
 		return DEFAULT_FACE_TOLERANCE
 

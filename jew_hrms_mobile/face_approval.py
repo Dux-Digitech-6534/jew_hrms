@@ -62,7 +62,8 @@ def _user_email(user=None):
 
 
 def can_approve(user=None):
-    """Admin roles, or anyone named as a Face Approver on at least one active employee."""
+    """Admin roles, or anyone who is the face approver of at least one active employee: named as Face Approver, or the
+    Dept Head of an employee with no Face Approver set (approver_email() falls back to the Dept Head Email)."""
     u = user or frappe.session.user
     if not u or u == "Guest":
         return False
@@ -74,14 +75,37 @@ def can_approve(user=None):
     if not frappe.get_meta("Employee").has_field("custom_face_approver_email"):
         return False
     email = _user_email(u)
-    return bool(email and frappe.db.exists("Employee", {"status": "Active", "custom_face_approver_email": email}))
+    if not email:
+        return False
+    if frappe.db.exists("Employee", {"status": "Active", "custom_face_approver_email": email}):
+        return True
+    return bool(frappe.db.sql(
+        """select 1 from `tabEmployee` where status = 'Active' and ifnull(trim(custom_face_approver_email), '') = ''
+           and lower(trim(ifnull(custom_dept_head_email, ''))) = %s limit 1""", email))
+
+
+def _project_lock(user=None):
+    """Projects this user is locked to - the same site_config lock as the Punch audit page (jew_punch_audit_user_projects,
+    e.g. Bharat Jha -> 6J + NP II) - or None for no lock. A locked admin only sees / decides faces of those projects'
+    employees, plus any face where they are the named approver."""
+    try:
+        from jew_hrms_mobile import punch_audit
+        return punch_audit._project_lock(user or frappe.session.user)
+    except Exception:
+        return None
+
+
+def _lock_allows(employee, approver, lock, user=None):
+    if lock is None or (approver or "").strip().lower() == _user_email(user):
+        return True
+    return bool(lock) and frappe.db.get_value("Employee", employee, "custom_project") in lock
 
 
 def _can_decide(doc, user=None):
     u = user or frappe.session.user
     try:
         if _api()._can_access_admin(u):
-            return True
+            return _lock_allows(doc.employee, doc.get("approver_email"), _project_lock(u), u)
     except Exception:
         pass
     return bool(doc.get("approver_email") and _user_email(u) == (doc.approver_email or "").strip().lower())
@@ -224,9 +248,14 @@ def get_pending_face_approvals():
     if not can_approve():
         return api._fail("You do not have permission to approve faces.", "permission_denied")
     filters = {"approval_status": PENDING}
-    if not api._can_access_admin():
+    is_admin = api._can_access_admin()
+    if not is_admin:
         filters["approver_email"] = _user_email()
-    rows = frappe.get_all(DOCTYPE, filters=filters, fields=["name", "employee", "registered_on", "approver_email"], order_by="registered_on desc", limit=50, ignore_permissions=True)
+    lock = _project_lock() if is_admin else None
+    rows = frappe.get_all(DOCTYPE, filters=filters, fields=["name", "employee", "registered_on", "approver_email"], order_by="registered_on desc",
+                          limit=50 if lock is None else 1000, ignore_permissions=True)
+    if lock is not None:
+        rows = [r for r in rows if _lock_allows(r.employee, r.approver_email, lock)][:50]
     out = []
     for r in rows:
         emp = frappe.db.get_value("Employee", r.employee, ["employee_name", "department", "designation"], as_dict=True) or {}

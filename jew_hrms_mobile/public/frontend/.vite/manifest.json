@@ -1,11 +1,20 @@
 {
   "index.html": {
-    "file": "assets/index-D-LB1Beg.js",
+    "file": "assets/index-HHAlfqMG.js",
     "name": "index",
     "src": "index.html",
     "isEntry": true,
+    "dynamicImports": [
+      "node_modules/@mediapipe/tasks-vision/vision_bundle.mjs"
+    ],
     "css": [
       "assets/index-COD6pSlQ.css"
     ]
+  },
+  "node_modules/@mediapipe/tasks-vision/vision_bundle.mjs": {
+    "file": "assets/vision_bundle-TndcRiz6.js",
+    "name": "vision_bundle",
+    "src": "node_modules/@mediapipe/tasks-vision/vision_bundle.mjs",
+    "isDynamicEntry": true
   }
 }

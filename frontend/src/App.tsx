@@ -26,6 +26,9 @@ type Caps = {
   can_manage_shift_policy?: boolean;
   can_manage_regularization?: boolean;
   can_view_approvers?: boolean;
+  can_view_my_decisions?: boolean;
+  can_cancel_team_leave?: boolean;
+  my_approvers?: any;
   can_manage_masters?: boolean;
   can_apply_leave_for_others?: boolean;
   is_admin: boolean;
@@ -37,7 +40,7 @@ type Caps = {
 
 type View =
   | "dashboard" | "attendance" | "history" | "leave" | "lateEarly" | "regularizationRequest" | "admin" | "face" | "selfFace" | "faceApproval" | "location"
-  | "leaveApproval" | "lateEarlyApproval" | "lateEarlyApprovalHr" | "cancellationApproval" | "leavePolicy" | "shiftPolicy" | "regularization" | "employees" | "approvers" | "onDuty" | "onDutyApproval"
+  | "leaveApproval" | "lateEarlyApproval" | "lateEarlyApprovalHr" | "cancellationApproval" | "leavePolicy" | "shiftPolicy" | "regularization" | "employees" | "approvers" | "onDuty" | "onDutyApproval" | "myDecisions" | "teamLeaves"
   | "notifications" | "profile" | "settings";
 
 const DENY: Caps = {
@@ -49,7 +52,7 @@ const DENY: Caps = {
 
 const REMEMBER_LOGIN_KEY = "jew_hrms_remember_login";
 const ADMIN_ACCESS_ROLES = ["JEW HRMS Admin", "JEW HRMS HR", "JEW HRMS Owner"];
-const ADMIN_VIEWS: ReadonlySet<View> = new Set<View>(["admin", "face", "location", "leaveApproval", "lateEarlyApproval", "lateEarlyApprovalHr", "cancellationApproval", "leavePolicy", "shiftPolicy", "regularization", "employees", "approvers", "onDutyApproval"]);
+const ADMIN_VIEWS: ReadonlySet<View> = new Set<View>(["admin", "face", "location", "leaveApproval", "lateEarlyApproval", "lateEarlyApprovalHr", "cancellationApproval", "leavePolicy", "shiftPolicy", "regularization", "employees", "approvers", "onDutyApproval", "myDecisions", "teamLeaves"]);
 
 function canAccessAdmin(userRoles: unknown) {
   return Array.isArray(userRoles) && userRoles.some((role) => ADMIN_ACCESS_ROLES.includes(String(role).trim()));
@@ -308,6 +311,8 @@ const navMeta: Record<View, { title: string; sub: string; nav?: string; back?: b
   regularization: { title: "Regularization", sub: "Pending review", nav: "admin", back: true },
   employees: { title: "Employees", sub: "Directory", nav: "admin", back: true },
   approvers: { title: "Approvers", sub: "Who approves what", nav: "admin", back: true },
+  myDecisions: { title: "My decisions", sub: "Monthly summary", nav: "admin", back: true },
+  teamLeaves: { title: "Staff leaves", sub: "View & cancel", nav: "admin", back: true },
   notifications: { title: "Notifications", sub: "Alerts & reminders", nav: "dashboard", back: true },
   profile: { title: "Profile", sub: "My details", nav: "profile" },
   settings: { title: "Settings", sub: "Preferences", nav: "profile", back: true }
@@ -485,7 +490,7 @@ export default function App() {
     }
     if (next === "regularizationRequest") {
       const mine = await call(API.getMyRegularizations);
-      setMyRegularizations({ regularizations: mine.regularizations || [] });
+      setMyRegularizations({ regularizations: mine.regularizations || [], needs_reason: mine.needs_reason || [] });
     }
     if (next === "profile") setProfile((await call(API.getEmployeeProfile)).employee_profile);
     if (next === "notifications") setNotifications((await call(API.getNotifications)).notifications || []);
@@ -510,7 +515,9 @@ export default function App() {
     if (next === "location" && caps.can_manage_locations) {
       const locations = await call(API.getLocations);
       const employees = await call(API.getEmployeeList);
-      setAdminData((prev: any) => ({ ...prev, locations: locations.locations, employees: employees.employees }));
+      let staffLocations: any[] | null = null;
+      try { staffLocations = (await call(API.getStaffLocations)).staff || []; } catch { staffLocations = null; }   // fail soft
+      setAdminData((prev: any) => ({ ...prev, locations: locations.locations, employees: employees.employees, staffLocations }));
     }
     if (next === "employees" && caps.can_view_admin) {
       const employees = await call(API.getEmployeeList);
@@ -689,10 +696,12 @@ export default function App() {
             {view === "attendance" && <Attendance flash={flash} open={open} caps={caps} initialStatus={adminData.attendanceStatus} onCameraActiveChange={setCameraActive} onMarked={async () => { const [dash, status] = await Promise.all([call(API.getDashboard), call(API.getTodayAttendanceStatus)]); setDashboard(dash); setAdminData((prev: any) => ({ ...prev, attendanceStatus: status })); }} />}
             {view === "history" && <History data={history} caps={caps} flash={flash} />}
             {view === "leave" && <Leave data={leaveData} caps={caps} flash={flash} me={session?.employee} reload={() => open("leave")} />}
-            {view === "lateEarly" && <LateEarly data={lateEarlyData} flash={flash} reload={() => open("lateEarly")} />}
-            {view === "onDuty" && <OnDuty data={onDutyData} flash={flash} reload={() => open("onDuty")} />}
+            {view === "lateEarly" && <LateEarly data={lateEarlyData} flash={flash} reload={() => open("lateEarly")} caps={caps} />}
+            {view === "onDuty" && <OnDuty data={onDutyData} flash={flash} reload={() => open("onDuty")} caps={caps} />}
             {view === "onDutyApproval" && (caps.can_view_admin && caps.can_approve_on_duty ? <OnDutyApproval requests={adminData.pendingOnDuty || []} flash={flash} reload={() => open("onDutyApproval")} /> : <NotPermitted />)}
-            {view === "regularizationRequest" && <RegularizationRequest data={myRegularizations} flash={flash} reload={() => open("regularizationRequest")} />}
+            {view === "regularizationRequest" && <RegularizationRequest data={myRegularizations} flash={flash} reload={() => open("regularizationRequest")} caps={caps} />}
+            {view === "myDecisions" && (caps.can_view_my_decisions ? <MyDecisions flash={flash} /> : <NotPermitted />)}
+            {view === "teamLeaves" && (caps.can_cancel_team_leave ? <TeamLeaves flash={flash} /> : <NotPermitted />)}
             {view === "admin" && (caps.can_view_admin ? <Admin open={open} caps={caps} data={adminData} /> : <NotPermitted />)}
             {view === "face" && (caps.can_view_admin && caps.can_register_face ? <FaceAdmin employees={adminData.employees || []} flash={flash} selectedEmployee={selectedEmployee} onCameraActiveChange={setCameraActive} /> : <NotPermitted />)}
             {view === "selfFace" && (caps.can_self_register_face ? <SelfFace flash={flash} me={session?.employee} onCameraActiveChange={setCameraActive} /> : <NotPermitted />)}
@@ -849,6 +858,8 @@ function MenuDrawer({ open, caps, active, session, openView, onClose, onLogout }
     caps.can_decide_cancellations && { view: "cancellationApproval", label: "Cancellations", icon: "close" },
     caps.can_view_admin && { view: "employees", label: "Employees", icon: "users" },
     caps.can_view_admin && { view: "history", label: "Attendance calendar", icon: "calendar" },
+    caps.can_view_my_decisions && { view: "myDecisions", label: "My decisions", icon: "check" },
+    caps.can_cancel_team_leave && { view: "teamLeaves", label: "Staff leaves", icon: "leaf" },
     caps.can_view_approvers && { view: "approvers", label: "Approvers", icon: "check" },
     caps.can_register_face && { view: "face", label: "Face register", icon: "camera" },
     caps.can_approve_face && { view: "faceApproval", label: "Face approvals", icon: "check" },
@@ -886,6 +897,140 @@ function Mod({ icon, cyan, title, sub, onClick }: any) {
 function Chip({ kind = "info", icon, children }: any) {
   return <span className={`chip ${kind}`}>{icon && <Ic name={icon} />}{children}</span>;
 }
+// Who the request goes to (from capabilities.my_approvers), shown under each request form.
+function ApproverHint({ text }: any) {
+  if (!text) return null;
+  return <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 10 }}>Approval: <b style={{ color: "var(--iris)" }}>{text}</b></div>;
+}
+// "Pending with Bharat Jha (Department Head)" under a request that still waits for someone.
+function PendingWith({ text }: any) {
+  if (!text) return null;
+  return <small style={{ display: "block", fontSize: 11, color: "var(--iris)", marginTop: 2, fontWeight: 600 }}>Pending with {text}</small>;
+}
+// HOD: leaves of his own staff (last month + upcoming), cancel the whole leave or some days of an approved one. The employee gets an e-mail.
+function TeamLeaves({ flash }: any) {
+  const [rows, setRows] = useState<any[] | null>(null);
+  const [query, setQuery] = useState("");
+  const [cancelFor, setCancelFor] = useState<any>(null);
+  const [cf, setCf] = useState({ from_date: "", to_date: "", reason: "" });
+  const { runAction, isBusy, isAnyBusy } = useActionRunner(flash);
+  const load = async () => {
+    try { const r = await call(API.getTeamLeaves, { days_back: 31 }); setRows(r.leaves || []); }
+    catch (error: any) { setRows([]); flash("Staff leaves", cleanErrorMessage(error)); }
+  };
+  useEffect(() => { void load(); }, []);
+  const ql = query.trim().toLowerCase();
+  const shown = (rows || []).filter((l: any) => !ql || `${l.employee_name} ${l.employee} ${l.designation} ${l.project} ${l.leave_type}`.toLowerCase().includes(ql));
+  const span = (a: string, b: string) => (a === b ? fmtDMY(a) : `${fmtDMY(a)} → ${fmtDMY(b)}`);
+  const startCancel = (l: any) => { setCancelFor(l); setCf({ from_date: String(l.from_date), to_date: String(l.to_date), reason: "" }); };
+  const doCancel = async () => {
+    const l = cancelFor;
+    if (!l) return;
+    if (cf.reason.trim().length < 3) { flash("Reason required", "Please write why this leave is being cancelled."); return; }
+    if (!cf.from_date || !cf.to_date || cf.from_date > cf.to_date) { flash("Invalid dates", "From date cannot be after To date."); return; }
+    const partial = cf.from_date !== String(l.from_date) || cf.to_date !== String(l.to_date);
+    if (!window.confirm(`Cancel ${l.employee_name}'s ${l.leave_type} for ${span(cf.from_date, cf.to_date)}?\n${l.employee_name} will get an e-mail about it.`)) return;
+    const res: any = await runAction(`cancel-${l.name}`, async () => call(API.hodCancelLeave, { name: l.name, reason: cf.reason.trim(), ...(partial ? { from_date: cf.from_date, to_date: cf.to_date } : {}) }),
+      { successTitle: "Leave cancelled", errorTitle: "Cancel failed" });
+    if (res) { setCancelFor(null); await load(); }
+  };
+  return <>
+    <div className="inp" style={{ marginBottom: 6 }}><Ic name="search" /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search name, post, project or leave type" /></div>
+    <div className="sec-lab">Last 30 days & upcoming <span className="num" style={{ color: "var(--faint)" }}>{shown.length}</span></div>
+    {rows === null ? <div className="empty"><p>Loading…</p></div> : shown.length ? shown.map((l: any) => {
+      const approved = Boolean(l.approved);
+      const open = cancelFor?.name === l.name;
+      return <div className="card" key={l.name} style={{ marginBottom: 11 }}>
+        <div style={{ display: "flex", alignItems: "flex-start", gap: 10, justifyContent: "space-between" }}>
+          <div style={{ minWidth: 0 }}>
+            <strong style={{ fontSize: 13.5 }}>{l.employee_name}</strong>
+            <div style={{ fontSize: 11.5, color: "var(--faint)" }}>{[l.employee, l.designation, l.project].filter(Boolean).join(" · ")}</div>
+            <div style={{ fontSize: 12.5, marginTop: 6 }}><b>{l.leave_type}</b>{l.half_day ? " · Half day" : ""} · {span(String(l.from_date), String(l.to_date))}{l.total_leave_days ? ` (${l.total_leave_days} d)` : ""}</div>
+            {l.description ? <div style={{ fontSize: 12, color: "var(--muted)", marginTop: 3 }}>Reason: {l.description}</div> : null}
+            <PendingWith text={l.pending_with} />
+          </div>
+          <Chip kind={approved ? "ok" : "pend"}>{approved ? "Approved" : "Pending"}</Chip>
+        </div>
+        {open ? <div style={{ marginTop: 10 }}>
+          {approved && !l.half_day && String(l.from_date) !== String(l.to_date) && <>
+            <div style={{ fontSize: 11.5, color: "var(--muted)" }}>Cancel the whole leave, or change the dates to cancel only some days (the other days stay approved).</div>
+            <div className="grid2" style={{ marginTop: 6 }}>
+              <Field label="Cancel from" icon="calendar" type="date" value={cf.from_date} min={String(l.from_date)} max={String(l.to_date)} onChange={(v: string) => setCf({ ...cf, from_date: v })} />
+              <Field label="Cancel to" icon="calendar" type="date" value={cf.to_date} min={cf.from_date || String(l.from_date)} max={String(l.to_date)} onChange={(v: string) => setCf({ ...cf, to_date: v })} />
+            </div>
+          </>}
+          <Field label="Reason (required)" value={cf.reason} onChange={(v: string) => setCf({ ...cf, reason: v })} placeholder="Why is this leave cancelled? (sent to the employee)" />
+          <div style={{ display: "flex", gap: 9, marginTop: 10 }}>
+            <button className="btn ghost" type="button" disabled={isAnyBusy} onClick={() => setCancelFor(null)}>Back</button>
+            <button className="btn danger" type="button" disabled={isAnyBusy || cf.reason.trim().length < 3} onClick={doCancel}>{isBusy(`cancel-${l.name}`) ? "Cancelling…" : "Cancel leave"}</button>
+          </div>
+        </div> : <button className="btn danger sm" style={{ width: "auto", padding: "0 14px", marginTop: 10 }} type="button" disabled={isAnyBusy} onClick={() => startCancel(l)}>Cancel leave</button>}
+      </div>;
+    }) : <div className="empty"><h3>No leave</h3><p>No pending or approved leave of your staff in this period.</p></div>}
+  </>;
+}
+const DECISION_SECTIONS: [string, string][] = [["leave", "Leave"], ["attendance", "Attendance marked by you"], ["regularization", "Regularization"], ["late_early", "Late / Early"], ["on_duty", "On Duty"]];
+// One month of what this approver decided (leave approved / rejected, attendance he marked, regularization, late-early, on duty).
+function MyDecisions({ flash }: any) {
+  const nowIst = istNow();
+  const cur = `${nowIst.getFullYear()}-${String(nowIst.getMonth() + 1).padStart(2, "0")}`;
+  const [month, setMonth] = useState(cur);
+  const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    call(API.getMyDecisions, { month })
+      .then((r: any) => { if (!cancelled) setData(r); })
+      .catch((error: any) => { if (!cancelled) { setData(null); flash("My decisions", cleanErrorMessage(error)); } })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [month]);
+  const [yy, mm] = month.split("-").map(Number);
+  const shiftMonth = (delta: number) => {
+    const t = yy * 12 + (mm - 1) + delta;
+    const next = `${Math.floor(t / 12)}-${String((t % 12) + 1).padStart(2, "0")}`;
+    if (next <= cur) setMonth(next);
+  };
+  const s = data?.summary || {};
+  const tiles: [string, number][] = [
+    ["Leave approved", s.leave_approved], ["Leave rejected", s.leave_rejected],
+    ["Marked Present", s.marked_present], ["Marked Absent", s.marked_absent],
+    ["Marked Half Day", s.marked_half_day], ["Regularization", (s.regularization_approved || 0) + (s.regularization_rejected || 0)],
+    ["Late / Early", (s.late_early_approved || 0) + (s.late_early_rejected || 0)], ["On Duty", (s.on_duty_approved || 0) + (s.on_duty_rejected || 0)],
+  ];
+  return <>
+    <div className="card">
+      <div className="acal-nav">
+        <button type="button" aria-label="Previous month" onClick={() => shiftMonth(-1)}>‹</button>
+        <strong>{CAL_MONTHS[mm - 1]} {yy}</strong>
+        <button type="button" aria-label="Next month" disabled={month >= cur} onClick={() => shiftMonth(1)}>›</button>
+      </div>
+      <div className="grid2" style={{ marginTop: 10, opacity: loading ? 0.55 : 1 }}>
+        {tiles.map(([label, value]) => <Stat key={label} label={label} value={value || 0} />)}
+      </div>
+    </div>
+    {DECISION_SECTIONS.map(([key, label]) => {
+      const rows: any[] = data?.[key] || [];
+      return <div key={key}>
+        <div className="sec-lab">{label} <span className="num" style={{ color: "var(--faint)" }}>{rows.length}</span></div>
+        {rows.length ? <div className="list card" style={{ padding: "4px 15px" }}>
+          {rows.map((r: any, i: number) => (
+            <div className="row" key={`${key}-${i}`} style={{ alignItems: "flex-start" }}>
+              <div className="mid">
+                <strong>{r.employee_name || r.employee}</strong>
+                <span>{[r.designation, r.what].filter(Boolean).join(" · ")}</span>
+                {r.note ? <small style={{ display: "block", fontSize: 11, color: "var(--muted)", marginTop: 2 }}>{r.note}</small> : null}
+                <small style={{ display: "block", fontSize: 10.5, color: "var(--faint)", marginTop: 2 }}>{r.on}{r.stage ? ` · as ${r.stage}` : ""}</small>
+              </div>
+              <Chip kind={/reject|absent/i.test(String(r.action)) ? "err" : /half|late|early/i.test(String(r.action)) ? "pend" : "ok"}>{r.action}</Chip>
+            </div>
+          ))}
+        </div> : <div style={{ fontSize: 12, color: "var(--faint)", padding: "0 4px 6px" }}>Nothing this month.</div>}
+      </div>;
+    })}
+  </>;
+}
 function statusChipKind(status?: string) {
   const s = String(status || "").toLowerCase();
   if (s.includes("approv")) return "ok";
@@ -920,7 +1065,7 @@ function Dashboard({ data, open, caps, flash, session }: any) {
 
     <div className="grid2" style={{ marginTop: 12 }}>
       <Stat icon="calendar" label="Status" value={<span style={{ fontSize: 17 }}>{t.status || "Not Marked"}</span>} />
-      <Stat icon="leaf" label="Leave bal." value={leaveBal || 0} small=" days" />
+      {data?.hide_leave_balance ? <Stat icon="calendar" label="Shift" value={<span style={{ fontSize: 17 }}>{data?.shift || "—"}</span>} /> : <Stat icon="leaf" label="Leave bal." value={leaveBal || 0} small=" days" />}
     </div>
 
     <div className="sec-lab">Quick actions</div>
@@ -1081,16 +1226,25 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
     return frame;
   };
   const openVerify = (type: "IN" | "OUT") => {
-    if (type === "IN" && !status?.can_mark_in) { flash("Attendance", !faceReady ? "Face not registered. Please contact admin." : !locationReady ? "Location not assigned. Please contact admin." : "Mark In is not available now."); return; }
-    if (type === "OUT" && !status?.can_mark_out) { flash("Attendance", !faceReady ? "Face not registered. Please contact admin." : !locationReady ? "Location not assigned. Please contact admin." : "Mark Out is not available now."); return; }
+    if (type === "IN" && !status?.can_mark_in) { flash("Attendance", !faceReady ? "Face not registered. Please contact admin." : !locationReady ? (status?.location_help || "Location not assigned. Please contact admin.") : "Mark In is not available now."); return; }
+    if (type === "OUT" && !status?.can_mark_out) { flash("Attendance", !faceReady ? "Face not registered. Please contact admin." : !locationReady ? (status?.location_help || "Location not assigned. Please contact admin.") : "Mark Out is not available now."); return; }
     tapRef.current = performance.now(); camMsRef.current = 0; triesRef.current = 0;
     setVerifyType(type);
   };
-  const runActiveLiveness = async (challenge: any): Promise<string[]> => {
-    const frames = await liveFilmScan(() => (streamRef.current ? videoRef.current : null), challenge.steps || [], setFaceStatus, 480);
+  const runActiveLiveness = async (challenge: any): Promise<any[]> => {
+    const getV = () => (streamRef.current ? videoRef.current : null);
+    let frames: any[] | null = null;
+    if (challenge.guided) {
+      // MediaPipe watches the face live; if it cannot run on this phone the timed scan below takes over
+      try { frames = await guidedLiveScan(getV, challenge.steps || [], setFaceStatus, 480); }
+      catch (error) { if (!getV()) throw error; frames = null; }
+    }
+    if (!frames) frames = await liveFilmScan(getV, challenge.steps || [], setFaceStatus, 480);
     setFaceStatus("Verifying live scan...");
     return frames;
   };
+  // people with the live check: load MediaPipe in the background as soon as this screen opens (first time ~18 MB, then cached)
+  useEffect(() => { if (isLiveScanSite() || status?.live_scan) void loadFaceLandmarker().catch(() => undefined); }, [status?.live_scan]);
   const confirmVerify = async () => {
     if (!verifyType || submitting) return;
     setSubmitting(true);
@@ -1113,14 +1267,14 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
         if (pre && pre.type === verifyType && Date.now() - pre.t < 40000) challenge = pre.c;
         else { try { challenge = await call(API.livenessStart, { type: verifyType }); } catch { challenge = null; } }
       }
-      let liveFrames: string[] | null = null;
+      let liveFrames: any[] | null = null;
       if (challenge?.enabled) {
         if (challenge.locked) throw new Error(challenge.message || "Too many failed attempts. Please try again later.");
         liveFrames = await runActiveLiveness(challenge);
       }
       setFaceStatus("Face captured");
       const tCap = performance.now();
-      const capturedImage = liveFrames ? liveFrames[0] : captureCurrentFrame();
+      const capturedImage = liveFrames ? (typeof liveFrames[0] === "string" ? liveFrames[0] : liveFrames[0]?.f) : captureCurrentFrame();
       const capMs = Math.round(performance.now() - tCap);
       if (!capturedImage) { flash("Face required", "Please keep your full face inside the frame."); return; }
       setGpsStatus("Capturing GPS...");
@@ -1248,7 +1402,7 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
         <span className="brk b1" /><span className="brk b2" /><span className="brk b3" /><span className="brk b4" />
         <Ic name="camera" />
       </div>
-      <p className="sub" style={{ marginTop: 12 }}>{!faceReady ? (status?.face_status?.pending ? "Your face is waiting for approval." : caps?.can_self_register_face ? "Face not registered. Register your face below." : "Face not registered. Please contact admin.") : !locationReady ? "Location not assigned. Please contact admin." : "Center your face in the frame — verification is automatic."}</p>
+      <p className="sub" style={{ marginTop: 12 }}>{!faceReady ? (status?.face_status?.pending ? "Your face is waiting for approval." : caps?.can_self_register_face ? "Face not registered. Register your face below." : "Face not registered. Please contact admin.") : !locationReady ? (status?.location_help || "Location not assigned. Please contact admin.") : "Center your face in the frame — verification is automatic."}</p>
       {faceReady && locationReady && <p className="sub" style={{ marginTop: 4, fontSize: 11.5 }}>Your face photo, device and location are recorded to verify attendance.</p>}
       {!faceReady && caps?.can_self_register_face && <div style={{ marginTop: 12 }}><button className="btn" type="button" onClick={() => open?.("selfFace")}><Ic name="camera" /> {status?.face_status?.pending ? "Send a new face photo" : "Register my face"}</button></div>}
       {!completed && <div style={{ marginTop: 16 }}>
@@ -1337,8 +1491,8 @@ function AttendanceCalendar({ caps, flash }: any) {
   const kindOf = (s: string) => s === "present" ? "ok" : s === "absent" ? "err" : s === "half_day" || s === "pending" ? "pend" : "info";
   const submitChange = async () => {
     if (!remark.trim()) { flash("Remark required", "Please enter a remark (reason) for the change."); return; }
-    const res = await runAction("att-change", async () => call(API.changeEmployeeAttendance, { employee: data.employee, date: sel.date, status: pendingAction, remark: remark.trim() }),
-      { successTitle: "Attendance updated", successMessage: pendingAction === "Restore" ? "Original attendance restored." : `Marked ${pendingAction}.`, errorTitle: "Update failed" });
+    const res = await runAction("att-change", async () => pendingAction === "Absent2" ? call(API.markEmployeeAbsentTwoDays, { employee: data.employee, date: sel.date, remark: remark.trim() }) : call(API.changeEmployeeAttendance, { employee: data.employee, date: sel.date, status: pendingAction, remark: remark.trim() }),
+      { successTitle: "Attendance updated", successMessage: pendingAction === "Absent2" ? "2 days marked Absent." : pendingAction === "Restore" ? "Original attendance restored." : `Marked ${pendingAction}.`, errorTitle: "Update failed" });
     if (res) { setPendingAction(""); setRemark(""); setReloadKey((k) => k + 1); }
   };
   return <>
@@ -1376,12 +1530,13 @@ function AttendanceCalendar({ caps, flash }: any) {
         {sel.early ? <Chip kind="pend">Early going</Chip> : null}
         {sel.issue ? <Chip kind="pend">{sel.issue}</Chip> : null}
         {sel.leave_type ? <Chip kind="info" icon="leaf">{sel.leave_type}</Chip> : null}
+        {sel.nhd ? <Chip kind="ok" icon="check">National Holiday Duty{sel.nhd_holiday ? ` · ${sel.nhd_holiday}` : ""}</Chip> : (sel.nhd_holiday ? <Chip kind="info">National Holiday · {sel.nhd_holiday}</Chip> : null)}
         {sel.shift ? <Chip kind="info">{sel.shift}</Chip> : null}
       </div>
       {sel.manual ? <div className="acal-manual"><strong>Changed by {sel.manual.by}</strong>{sel.manual.from ? ` (was ${sel.manual.from})` : ""}<div>{sel.manual.remark}</div></div> : null}
       {(sel.actions || []).length ? <div style={{ marginTop: 12 }}>
         {pendingAction ? <>
-          <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 4 }}>{pendingAction === "Restore" ? "Restore the original attendance" : `Mark ${pendingAction}`} · {selLabel}</div>
+          <div style={{ fontSize: 12, color: "var(--muted)", marginBottom: 4 }}>{pendingAction === "Restore" ? "Restore the original attendance" : `Mark ${pendingAction === "Absent2" ? "2 Days Absent (this day + next day)" : pendingAction}`} · {selLabel}</div>
           <Field label="Remark (required)" value={remark} onChange={setRemark} placeholder="Reason (e.g. work not done / forgot to punch)" />
           <div style={{ display: "flex", gap: 9, marginTop: 10 }}>
             <button className="btn ghost" type="button" disabled={isAnyBusy} onClick={() => { setPendingAction(""); setRemark(""); }}>Cancel</button>
@@ -1389,6 +1544,7 @@ function AttendanceCalendar({ caps, flash }: any) {
           </div>
         </> : <div style={{ display: "flex", gap: 9, flexWrap: "wrap" }}>
           {sel.actions.map((a: string) => <button key={a} className={`btn ${a === "Restore" ? "ghost" : a === "Present" ? "ok" : "danger"} sm`} style={{ width: "auto", padding: "0 14px" }} type="button" onClick={() => setPendingAction(a)}>{a === "Restore" ? "Restore original" : `Mark ${a}`}</button>)}
+          {data?.two_day_absent && sel.actions.includes("Absent") ? <button className="btn danger sm" style={{ width: "auto", padding: "0 14px" }} type="button" onClick={() => setPendingAction("Absent2")}>Mark 2 Days Absent</button> : null}
         </div>}
       </div> : null}
     </div> : <div style={{ fontSize: 11.5, color: "var(--faint)", textAlign: "center", marginTop: 10 }}>Tap a date to see the details.</div>}
@@ -1481,6 +1637,7 @@ function Leave({ data, caps, flash, reload, me }: any) {
     if (!form.from_date) missing.push("From date");
     if (!form.to_date) missing.push("To date");
     if (form.half_day && !form.half_day_date) missing.push("Half day date");
+    if (!String(form.reason || "").trim()) missing.push("Reason");
     if (missing.length) { flash("Required fields", `${missing.join(", ")} ${missing.length > 1 ? "are" : "is"} required.`); return; }
     if (form.from_date > form.to_date) { flash("Invalid dates", "From Date cannot be after To Date."); return; }
     if (form.half_day && !singleDay) { flash("Half day", "Half day can only be applied on a single-day leave (From and To same day)."); return; }
@@ -1508,7 +1665,7 @@ function Leave({ data, caps, flash, reload, me }: any) {
   const balanceHint = !form.leave_type
     ? ""
     : selectedType
-      ? (selectedType.unlimited
+      ? (selectedType.hide_balance ? "" : selectedType.unlimited
           ? "This leave type has no balance limit."
           : selectedType.has_allocation === false
             ? "You have no allocation for this leave type — it may be rejected. Contact HR."
@@ -1533,7 +1690,7 @@ function Leave({ data, caps, flash, reload, me }: any) {
       </label>
       {!singleDay && <div style={{ fontSize: 11.5, color: "var(--muted)", marginTop: 4 }}>Half day only for a single-day leave (From and To same day).</div>}
       {form.half_day && singleDay && <Select label="Half day type" value={form.half_day_type} onChange={(v: string) => setForm({ ...form, half_day_type: v })} options={["First Half", "Second Half"]} />}
-      <Field label="Reason" value={form.reason} onChange={(v: string) => setForm({ ...form, reason: v })} placeholder="Add a short note (optional)" />
+      <Field label="Reason (required)" value={form.reason} onChange={(v: string) => setForm({ ...form, reason: v })} placeholder="Why do you need this leave?" />
       <div className="field">
         <label>Attachment (optional)</label>
         <div className="inp" style={{ justifyContent: "space-between" }}>
@@ -1547,6 +1704,7 @@ function Leave({ data, caps, flash, reload, me }: any) {
           {form.attachment && !attachmentBusy && <button type="button" className="ibtn" aria-label="Remove attachment" onClick={clearAttachment}><Ic name="close" /></button>}
         </div>
       </div>
+      <ApproverHint text={caps?.my_approvers?.leave} />
       <div style={{ marginTop: 16 }}><button className="btn" type="button" disabled={isAnyBusy} onClick={submit}><Ic name="check" /> {isBusy("submit-leave") ? "Submitting…" : "Submit leave request"}</button></div>
     </div>
     <div className="sec-lab">My requests</div>
@@ -1555,7 +1713,7 @@ function Leave({ data, caps, flash, reload, me }: any) {
       const kind = statusChipKind(st);
       return <div className="qrow" key={l.name} role="button" tabIndex={0} style={{ cursor: "pointer" }} onClick={() => setDetail(l)} onKeyDown={(e) => { if (e.key === "Enter") setDetail(l); }}>
         <div className="qa"><Ic name={kind === "ok" ? "check" : kind === "err" ? "close" : "clock"} /></div>
-        <div className="qt"><strong>{l.leave_type}{l.half_day ? " · Half day" : ""}</strong><span>{fmtDMY(l.from_date)} → {fmtDMY(l.to_date)}</span></div>
+        <div className="qt"><strong>{l.leave_type}{l.half_day ? " · Half day" : ""}</strong><span>{fmtDMY(l.from_date)} → {fmtDMY(l.to_date)}</span><PendingWith text={l.pending_with} /></div>
         {/approved|reject|cancel/i.test(st) ? <Chip kind={kind}>{st}</Chip>
           : <button className="btn danger sm" style={{ width: "auto", padding: "0 12px" }} type="button" disabled={isAnyBusy} onClick={(e) => { e.stopPropagation(); cancelLeave(l.name); }}>{isBusy(`cancel-${l.name}`) ? "…" : "Cancel"}</button>}
       </div>;
@@ -1629,6 +1787,7 @@ function LeaveDetailSheet({ leave, data, flash, onClose, onCancelLeave, onSaved 
   const kind = statusChipKind(st);
   const save = async () => {
     if (!form.leave_type || !form.from_date || !form.to_date) { flash("Required fields", "Leave type, From date and To date are required."); return; }
+    if (!String(form.reason || "").trim()) { flash("Required fields", "Reason is required."); return; }
     if (form.from_date > form.to_date) { flash("Invalid dates", "From Date cannot be after To Date."); return; }
     const result = await runAction("save-leave-edit", async () => {
       const payload = { name: leave.name, ...form, half_day_date: form.half_day ? form.from_date : "" };
@@ -1684,7 +1843,7 @@ function LeaveDetailSheet({ leave, data, flash, onClose, onCancelLeave, onSaved 
               <input type="checkbox" style={{ accentColor: "var(--iris)" }} disabled={!singleDay} checked={form.half_day} onChange={(e) => setForm({ ...form, half_day: e.target.checked, half_day_date: e.target.checked ? form.from_date : "" })} /> Half day
             </label>
             {form.half_day && singleDay && <Select label="Half day type" value={form.half_day_type} onChange={(v: string) => setForm({ ...form, half_day_type: v })} options={["First Half", "Second Half"]} />}
-            <Field label="Reason" value={form.reason} onChange={(v: string) => setForm({ ...form, reason: v })} placeholder="Add a short note (optional)" />
+            <Field label="Reason (required)" value={form.reason} onChange={(v: string) => setForm({ ...form, reason: v })} placeholder="Why do you need this leave?" />
             <div className="field">
               <label>Attachment (optional)</label>
               <div className="inp" style={{ justifyContent: "space-between" }}>
@@ -1756,7 +1915,7 @@ function TypeToggle({ label, value, onChange, options }: any) {
   </div>;
 }
 
-function LateEarly({ data, flash, reload }: any) {
+function LateEarly({ data, flash, reload, caps }: any) {
   const [form, setForm] = useState({ application_type: "Late Coming", application_date: "", expected_time: "", reason: "" });
   const [justSubmitted, setJustSubmitted] = useState<any>(null);
   const wa = useRequestWhatsApp("late_early", flash);
@@ -1829,7 +1988,8 @@ function LateEarly({ data, flash, reload }: any) {
         <Field label="Date" icon="calendar" type="date" value={form.application_date} onChange={(v: string) => setForm({ ...form, application_date: v })} />
         <Field label="Expected time" icon="clock" type="time" value={form.expected_time} onChange={(v: string) => setForm({ ...form, expected_time: v })} />
       </div>
-      <Field label="Reason" value={form.reason} onChange={(v: string) => setForm({ ...form, reason: v })} placeholder="Why will you be late / need to leave early" />
+      <Field label="Reason (required)" value={form.reason} onChange={(v: string) => setForm({ ...form, reason: v })} placeholder="Why will you be late / need to leave early" />
+      <ApproverHint text={caps?.my_approvers?.late_early} />
       <div style={{ marginTop: 16 }}><button className="btn" type="button" disabled={isAnyBusy} onClick={submit}><Ic name="check" /> {isBusy("submit-late-early") ? "Submitting…" : "Submit application"}</button></div>
     </div>
     <div className="sec-lab">My requests</div>
@@ -1837,7 +1997,7 @@ function LateEarly({ data, flash, reload }: any) {
       const kind = statusChipKind(a.status);
       return <div className="qrow" key={a.name}>
         <div className="qa"><Ic name={kind === "ok" ? "check" : kind === "err" ? "close" : "clock"} /></div>
-        <div className="qt"><strong>{a.application_type}</strong><span>{fmtDMY(a.application_date)} · {a.expected_time}</span></div>
+        <div className="qt"><strong>{a.application_type}</strong><span>{fmtDMY(a.application_date)} · {a.expected_time}</span><PendingWith text={a.pending_with} /></div>
         {!/reject/i.test(String(a.status)) && (() => {
           const cancelled = /cancel/i.test(String(a.status)), pending = a.status === "Approved" && a.jew_cancel_status === "Pending HR Approval";
           const k = cancelled ? "late_early_cancelled" : pending ? "late_early_cancel_request" : "late_early";
@@ -1857,7 +2017,7 @@ function LateEarly({ data, flash, reload }: any) {
   </>;
 }
 
-function OnDuty({ data, flash, reload }: any) {
+function OnDuty({ data, flash, reload, caps }: any) {
   const DEFAULT_FORM = { from_date: "", to_date: "", explanation: "", from_time: "", to_time: "", od_mode: "full", half_day_date: "", half_day_type: "First Half" };
   const [form, setForm] = useState(DEFAULT_FORM);
   const wa = useRequestWhatsApp("on_duty", flash);
@@ -1880,7 +2040,7 @@ function OnDuty({ data, flash, reload }: any) {
       });
       await reload();
       return response;
-    }, { successTitle: "Request submitted", successMessage: "HR has been notified.", errorTitle: "Request failed" });
+    }, { successTitle: "Request submitted", successMessage: caps?.my_approvers?.on_duty ? `Sent to ${caps.my_approvers.on_duty}.` : "Your approver has been notified.", errorTitle: "Request failed" });
     if (result) { setForm(DEFAULT_FORM); if ((result as any).whatsapp?.text) wa.setWaShare({ ...(result as any).whatsapp, title: "Request submitted" }); }
   };
   const requests = data.requests || [];
@@ -1918,7 +2078,8 @@ function OnDuty({ data, flash, reload }: any) {
         <Select label="Which half are you On Duty?" value={form.half_day_type} onChange={(v: string) => setForm({ ...form, half_day_type: v })} options={["First Half", "Second Half"]} />
         <div style={{ fontSize: 11, color: "var(--faint)", marginTop: 4 }}>Only this one date (within the range above) is a half day. The other half you work from the office: punch IN and OUT as usual and the day counts as Present (late / early rules are waived for the duty half). Without an office punch it stays a Half Day.</div>
       </div>}
-      <Field label="Explanation" value={form.explanation} onChange={(v: string) => setForm({ ...form, explanation: v })} placeholder="Where / why (e.g. client site visit)" />
+      <Field label="Explanation (required)" value={form.explanation} onChange={(v: string) => setForm({ ...form, explanation: v })} placeholder="Where / why (e.g. client site visit)" />
+      <ApproverHint text={caps?.my_approvers?.on_duty} />
       <div style={{ marginTop: 16 }}><button className="btn" type="button" disabled={isAnyBusy} onClick={submit}><Ic name="check" /> {isBusy("submit-on-duty") ? "Submitting…" : "Submit request"}</button></div>
     </div>
     <div className="sec-lab">My requests</div>
@@ -1926,7 +2087,7 @@ function OnDuty({ data, flash, reload }: any) {
       const kind = statusChipKind(r.jew_od_status);
       return <div className="qrow" key={r.name}>
         <div className="qa"><Ic name={kind === "ok" ? "check" : kind === "err" ? "close" : "briefcase"} /></div>
-        <div className="qt"><strong>On Duty</strong><span>{fmtDMY(r.from_date)}{r.from_date !== r.to_date ? ` \u2013 ${fmtDMY(r.to_date)}` : ""}{r.half_day ? ` \u00b7 Half day${r.custom_half_day_type ? ` (${r.custom_half_day_type} On Duty)` : ""}` : ""}</span></div>
+        <div className="qt"><strong>On Duty</strong><span>{fmtDMY(r.from_date)}{r.from_date !== r.to_date ? ` \u2013 ${fmtDMY(r.to_date)}` : ""}{r.half_day ? ` \u00b7 Half day${r.custom_half_day_type ? ` (${r.custom_half_day_type} On Duty)` : ""}` : ""}</span><PendingWith text={r.pending_with} /></div>
         {!/cancel|reject/i.test(String(r.jew_od_status)) && <WaButton busy={wa.waBusy === r.name} onClick={() => wa.openWa(r.name)} />}
         <Chip kind={kind}>{r.jew_od_status}</Chip>
       </div>;
@@ -1974,10 +2135,19 @@ function regularizationStatusLabel(issueType: string, status: string): string {
   return status;
 }
 
-function RegularizationRequest({ data, flash, reload }: any) {
+function RegularizationRequest({ data, flash, reload, caps }: any) {
   const [form, setForm] = useState({ attendance_date: "", issue_type: "Missing Mark Out", reason: "" });
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [reasons, setReasons] = useState<Record<string, string>>({});
   const { runAction, isBusy, isAnyBusy } = useActionRunner(flash);
+  const needs: any[] = data.needs_reason || [];
+  const sendReason = async (r: any) => {
+    const text = String(reasons[r.name] ?? "").trim();
+    if (text.length < 3) { flash("Reason required", "Please write the reason."); return; }
+    const ok = await runAction(`reason-${r.name}`, async () => { await call(API.addRegularizationReason, { name: r.name, reason: text }); await reload(); return true; },
+      { successTitle: "Reason sent", successMessage: "HR and your Department Head can now see your reason.", errorTitle: "Could not send" });
+    if (ok) setReasons((m) => ({ ...m, [r.name]: "" }));
+  };
   const submit = async () => {
     if (!form.attendance_date || !form.reason) { flash("Required fields", "Date and reason are required."); return; }
     const result = await runAction("submit-regularization", async () => {
@@ -1989,10 +2159,26 @@ function RegularizationRequest({ data, flash, reload }: any) {
   };
   const requests = data.regularizations || [];
   return <>
+    {needs.length > 0 && <>
+      <div className="sec-lab" style={{ marginTop: 0 }}>Reason needed <span className="num" style={{ color: "var(--faint)" }}>{needs.filter((r: any) => !r.employee_reason).length}</span></div>
+      {needs.map((r: any) => (
+        <div className="card" key={r.name} style={{ marginBottom: 11 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, justifyContent: "space-between" }}>
+            <div><strong style={{ fontSize: 13.5 }}>{r.issue_type}</strong><div style={{ fontSize: 11.5, color: "var(--faint)" }}>{fmtDMY(r.attendance_date)}{r.in_time ? ` · IN ${String(r.in_time).slice(11, 16)}` : ""}{r.out_time ? ` · OUT ${String(r.out_time).slice(11, 16)}` : ""}</div></div>
+            <Chip kind={r.employee_reason ? "info" : "pend"}>{r.employee_reason ? "Reason sent" : "Write reason"}</Chip>
+          </div>
+          {r.employee_reason && <div style={{ fontSize: 12.5, marginTop: 8 }}><strong>Your reason:</strong> {r.employee_reason}</div>}
+          <PendingWith text={r.pending_with} />
+          <Field label={r.employee_reason ? "Change reason" : "Reason (required)"} value={reasons[r.name] ?? ""} onChange={(v: string) => setReasons((m) => ({ ...m, [r.name]: v }))} placeholder="Why did this happen? (e.g. forgot to punch out, phone battery)" />
+          <button className="btn ghost mt" type="button" disabled={isAnyBusy} onClick={() => sendReason(r)}><Ic name="check" /> {isBusy(`reason-${r.name}`) ? "Sending…" : "Send reason"}</button>
+        </div>
+      ))}
+    </>}
     <div className="card">
       <Select label="Regularization type" value={form.issue_type} onChange={(v: string) => setForm({ ...form, issue_type: v })} options={["Missing Mark In", "Missing Mark Out", "Missing Mark In & Out", "Missing Mark In (Half Day)", "Missing Mark Out (Half Day)", "Late Coming Check-in", "Early Going Check-out"]} />
       <div style={{ marginTop: 13 }}><Field label="Date" icon="calendar" type="date" value={form.attendance_date} onChange={(v: string) => setForm({ ...form, attendance_date: v })} /></div>
-      <Field label="Reason" value={form.reason} onChange={(v: string) => setForm({ ...form, reason: v })} placeholder="Explain the reason for HR" />
+      <Field label="Reason (required)" value={form.reason} onChange={(v: string) => setForm({ ...form, reason: v })} placeholder="Explain the reason for HR" />
+      <ApproverHint text={caps?.my_approvers?.regularization} />
       <div style={{ marginTop: 16 }}><button className="btn" type="button" disabled={isAnyBusy} onClick={submit}><Ic name="check" /> {isBusy("submit-regularization") ? "Submitting…" : "Submit request"}</button></div>
     </div>
     <div className="sec-lab">My requests</div>
@@ -2002,7 +2188,7 @@ function RegularizationRequest({ data, flash, reload }: any) {
       return <div key={r.name}>
         <div className="qrow" role="button" tabIndex={0} style={{ cursor: "pointer" }} onClick={() => setExpanded(isOpen ? null : r.name)}>
           <div className="qa"><Ic name={kind === "ok" ? "check" : kind === "err" ? "close" : "clock"} /></div>
-          <div className="qt"><strong>{r.issue_type}</strong><span>{fmtDMY(r.attendance_date)}</span></div>
+          <div className="qt"><strong>{r.issue_type}</strong><span>{fmtDMY(r.attendance_date)}</span><PendingWith text={r.pending_with} /></div>
           <Chip kind={kind}>{regularizationStatusLabel(r.issue_type, r.status)}</Chip>
         </div>
         {isOpen && <div className="card" style={{ marginTop: -4, marginBottom: 11, fontSize: 12.5 }}>
@@ -2039,6 +2225,8 @@ function Admin({ open, caps, data }: any) {
       {caps.can_decide_cancellations && <Mod icon="close" title="Cancellations" sub="Approve/reject cancellation requests" onClick={() => open("cancellationApproval")} />}
       {caps.can_view_admin && <Mod icon="users" cyan title="Employees" sub="Face / location status" onClick={() => open("employees")} />}
       {caps.can_view_admin && <Mod icon="calendar" title="Attendance calendar" sub="Employee-wise day view" onClick={() => open("history")} />}
+      {caps.can_view_my_decisions && <Mod icon="check" cyan title="My decisions" sub="Monthly summary of what you approved / marked" onClick={() => open("myDecisions")} />}
+      {caps.can_cancel_team_leave && <Mod icon="leaf" title="Staff leaves" sub="See your staff's leave, cancel if needed" onClick={() => open("teamLeaves")} />}
       {caps.can_view_approvers && <Mod icon="check" title="Approvers" sub="MD, HR & Department Heads" onClick={() => open("approvers")} />}
       {caps.can_register_face && <Mod icon="camera" title="Face register" sub="Enroll employee templates" onClick={() => open("face")} />}
       {caps.can_approve_face && <Mod icon="check" cyan title="Face approvals" sub="Approve employees' face photos" onClick={() => open("faceApproval")} />}
@@ -2117,6 +2305,140 @@ const liveFilmScan = async (getVideo: () => HTMLVideoElement | null, steps: stri
     await phase(REG_LIVE_PROMPTS[step] || "Follow the instruction", 3400, blink ? 70 : 230, 320, blink ? 0.6 : 0.65);
   }
   await phase("Look straight again", 1800, 300, 320, 0.65);
+  return frames;
+};
+
+// ---- Guided live face check with Google MediaPipe Face Landmarker (free, Apache-2.0, runs on the phone) ----
+// The model + wasm are served from our own server (frontend/public/mediapipe), loaded only for people with the live check.
+// The phone WATCHES the face and films each step at the moment it happens (blink: the frames around the blink; turn: while
+// the head is turned), tagging every frame with its step: {f: jpeg, p: phase} (0 = straight, 1..n = steps, n+1 = straight
+// again). The SERVER still decides from the pictures (dlib eye-aspect-ratio / head turn) - the phone only guides.
+const MP_BASE = `${import.meta.env.BASE_URL}mediapipe`;
+let mpLandmarker: Promise<any> | null = null;
+const loadFaceLandmarker = (): Promise<any> => {
+  if (!mpLandmarker) {
+    mpLandmarker = (async () => {
+      const { FaceLandmarker, FilesetResolver } = await import("@mediapipe/tasks-vision");
+      const fileset = await FilesetResolver.forVisionTasks(MP_BASE);
+      const make = (delegate: "GPU" | "CPU") => FaceLandmarker.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: `${MP_BASE}/face_landmarker.task`, delegate },
+        runningMode: "VIDEO", numFaces: 2, outputFaceBlendshapes: true,
+      });
+      try { return await make("GPU"); } catch { return await make("CPU"); }
+    })();
+    mpLandmarker.catch(() => { mpLandmarker = null; });   // a failed load is retried next time
+  }
+  return mpLandmarker;
+};
+const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T | null> =>
+  Promise.race([p.catch(() => null), new Promise<null>((resolve) => window.setTimeout(() => resolve(null), ms))]);
+const GUIDE_PROMPTS: Record<string, string> = {
+  turn_left: "Turn your head slowly to your LEFT",
+  turn_right: "Turn your head slowly to your RIGHT",
+  blink: "Look straight and BLINK your eyes once",
+};
+type LiveFrame = { f: string; p: number };
+
+const guidedLiveScan = async (getVideo: () => HTMLVideoElement | null, steps: string[], setText: (text: string) => void, matchSide: number): Promise<LiveFrame[] | null> => {
+  const lm = await withTimeout(loadFaceLandmarker(), 12000);
+  if (!lm) return null;   // MediaPipe not available on this phone / not loaded in time: the caller uses the timed scan
+  const vid = () => { const v = getVideo(); if (!v) throw new Error("Camera stopped. Please try again."); return v; };
+  const frames: LiveFrame[] = [];
+  const grab = (p: number, side: number, q: number) => { const f = regGrabFrame(vid(), side, q); if (f && frames.length < 85) frames.push({ f, p }); return f; };
+  const TICK = 66;
+  let lastTs = 0;
+  const read = (video: HTMLVideoElement): { faces: number; yaw: number; bl: number; br: number } => {
+    let ts = performance.now(); if (ts <= lastTs) ts = lastTs + 1; lastTs = ts;
+    const r = lm.detectForVideo(video, ts);
+    const faces = r?.faceLandmarks?.length || 0;
+    if (faces !== 1) return { faces, yaw: 0.5, bl: 0, br: 0 };
+    const pts = r.faceLandmarks[0];
+    let minX = 1, maxX = 0;
+    for (const pt of pts) { if (pt.x < minX) minX = pt.x; if (pt.x > maxX) maxX = pt.x; }
+    // nose tip (landmark 1) between the face edges, in the RAW camera picture: 0.5 = straight, turning to the person's
+    // LEFT raises it - the same measure the server takes with dlib
+    const yaw = maxX - minX > 0.02 ? (pts[1].x - minX) / (maxX - minX) : 0.5;
+    const cats = r.faceBlendshapes?.[0]?.categories || [];
+    const score = (n: string) => cats.find((c: any) => c.categoryName === n)?.score ?? 0;
+    return { faces: 1, yaw, bl: score("eyeBlinkLeft"), br: score("eyeBlinkRight") };
+  };
+  const faceHint = (faces: number) => setText(faces > 1 ? "Only ONE face should be in the frame" : "Bring your face inside the frame");
+
+  // 0) look straight: 3 steady frontal frames with open eyes (speed: was 4 frames 220 ms apart)
+  setText("Look straight at the camera");
+  const yaws: number[] = [];
+  let t = Date.now(), lastGrab = 0;
+  while (Date.now() - t < 7000 && yaws.length < 3) {
+    const m = read(vid());
+    if (m.faces !== 1) faceHint(m.faces);
+    else if (Math.abs(m.yaw - 0.5) > 0.12) setText("Look straight at the camera");
+    else if (Math.max(m.bl, m.br) < 0.45 && Date.now() - lastGrab > 150) { grab(0, matchSide, 0.8); yaws.push(m.yaw); lastGrab = Date.now(); setText("Hold still…"); }
+    await regSleepMs(TICK);
+  }
+  while (frames.length < 3) { grab(0, matchSide, 0.8); await regSleepMs(200); }
+  const sorted = [...yaws].sort((a, b) => a - b);
+  const base = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0.5;
+
+  for (let k = 0; k < steps.length; k += 1) {
+    const step = steps[k], p = k + 1;
+    if (step === "blink") {
+      // keep the last ~10 frames (~0.4 s, fewer pictures to upload and check), filmed as fast as the phone can (a blink lasts ~150 ms: the old 66 ms sleep often caught
+      // only one half-closed frame and the server then missed the blink); when MediaPipe sees open -> both eyes closed ->
+      // open again (short), those frames hold the blink
+      const ring: string[] = [];
+      let state: "wait" | "open" | "closed" = "wait", closedAt = 0, done = false;
+      const t1 = Date.now();
+      setText(GUIDE_PROMPTS.blink);
+      while (Date.now() - t1 < 8000 && !done) {
+        const v = vid();
+        const m = read(v);
+        const f = regGrabFrame(v, 400, 0.6);
+        if (f) { ring.push(f); if (ring.length > 10) ring.shift(); }
+        if (m.faces !== 1) { faceHint(m.faces); state = "wait"; }
+        else {
+          const frontal = Math.abs(m.yaw - base) < 0.08;
+          const closed = m.bl > 0.5 && m.br > 0.5, open = m.bl < 0.3 && m.br < 0.3;
+          if (!frontal) { setText("Look straight at the camera, then blink"); state = "wait"; }
+          else if (state !== "closed" && open) { if (state === "wait") setText(GUIDE_PROMPTS.blink); state = "open"; }
+          else if (state === "open" && closed) { state = "closed"; closedAt = Date.now(); }
+          else if (state === "closed" && open) { if (Date.now() - closedAt < 700) done = true; else state = "open"; }
+        }
+        await regSleepMs(8);
+      }
+      for (const f of ring) if (frames.length < 85) frames.push({ f, p });
+      if (done) { setText("Blink ✓"); for (let i = 0; i < 2; i += 1) { await regSleepMs(45); grab(p, 400, 0.6); } }
+      // not seen: the frames still go to the server, which decides
+    } else {
+      const want = step === "turn_left" ? 1 : -1;
+      setText(GUIDE_PROMPTS[step] || "Follow the instruction");
+      let held = 0, lastG = 0, done = false;
+      const t1 = Date.now();
+      while (Date.now() - t1 < 8000 && !done) {
+        const m = read(vid());
+        if (m.faces !== 1) { faceHint(m.faces); held = 0; }
+        else if ((m.yaw - base) * want >= 0.14) { held += 1; grab(p, 320, 0.65); setText("Hold…"); if (held >= 4) done = true; }
+        else { held = 0; if (Date.now() - lastG > 230) { grab(p, 320, 0.65); lastG = Date.now(); } }
+        await regSleepMs(TICK);
+      }
+      if (done) setText("Turn ✓");
+    }
+  }
+
+  // n+1) straight again (the server compares this face with the first one). After a blink the face is already frontal and
+  // the server can also use the open-eyed frames right after the blink, so a short look is enough (speed: was 4 frames
+  // 200 ms apart, up to 6 s); after a head turn the person must come back to the front first.
+  setText("Now look straight at the camera again");
+  const pEnd = steps.length + 1;
+  const afterBlink = steps[steps.length - 1] === "blink";
+  const need = afterBlink ? 2 : 4, gap = afterBlink ? 110 : 200, maxWait = afterBlink ? 2500 : 6000;
+  let got = 0, lastE = 0;
+  t = Date.now();
+  while (Date.now() - t < maxWait && got < need) {
+    const m = read(vid());
+    if (m.faces === 1 && Math.abs(m.yaw - base) < 0.06 && Date.now() - lastE > gap) { grab(pEnd, 320, 0.7); got += 1; lastE = Date.now(); }
+    await regSleepMs(afterBlink ? 30 : TICK);
+  }
+  if (got < 2) for (let i = got; i < 2; i += 1) { grab(pEnd, 320, 0.7); await regSleepMs(120); }
   return frames;
 };
 
@@ -2245,10 +2567,19 @@ function LocationAdmin({ data, flash, reload, caps }: any) {
       setEmployeeLocations((current) => [{ assignment: res.assignment, name: selectedLocation?.name || location, location_name: selectedLocation?.location_name || location, radius_meter: Number(selectedLocation?.default_radius_meter || res.radius_meter || 100) }, ...current.filter((item) => item.name !== location && item.location !== location)]);
     }, { successTitle: "Assigned", successMessage: "Location assigned successfully.", errorTitle: "Assign failed" });
   };
-  const deleteLocation = async (name: string) => {
+  const deleteLocation = async (name: string, label?: string) => {
+    if (!window.confirm(`Delete the saved location "${label || name}" for everyone? Staff assigned to it will no longer be able to punch there.`)) return;
     await runAction(`delete-location-${name}`, async () => { await call(API.deleteLocation, { name }); if (location === name) setLocation(""); await reload(); }, { successTitle: "Location deleted", successMessage: "Geofence removed.", errorTitle: "Delete failed" });
   };
-  const removeAssignment = async (assignment: string) => {
+  const [staffQuery, setStaffQuery] = useState("");
+  const [staffNoLoc, setStaffNoLoc] = useState(false);
+  const staff: any[] = data.staffLocations || [];
+  const sq = staffQuery.trim().toLowerCase();
+  const staffShown = staff.filter((s: any) => (!staffNoLoc || !(s.locations || []).length)
+    && (!sq || [s.employee_name, s.employee, s.designation, s.project, s.department, ...(s.locations || []).map((l: any) => l.location_name)].join(" ").toLowerCase().includes(sq)));
+  const staffCap = sq ? 300 : 60;
+  const removeAssignment = async (assignment: string, label?: string, who?: string) => {
+    if (!window.confirm(`Remove location "${label || "this location"}"${who ? ` from ${who}` : ""}? They will not be able to punch at this location any more.`)) return;
     await runAction(`remove-assignment-${assignment}`, async () => { await call(API.removeEmployeeLocation, { assignment }); if (employee) { const res = await call(API.getEmployeeLocations, { employee }); setEmployeeLocations(res.locations || []); } await reload(); }, { successTitle: "Assignment removed", successMessage: "Employee location assignment removed.", errorTitle: "Remove failed" });
   };
   return <>
@@ -2273,15 +2604,37 @@ function LocationAdmin({ data, flash, reload, caps }: any) {
     <div className="sec-lab">Saved locations</div>
     <div className="list card" style={{ padding: "4px 15px" }}>
       {(data.locations || []).length ? data.locations.map((item: any) => (
-        <div className="row" key={item.name}><div className="prow" style={{ border: 0, padding: 0, flex: 1 }}><div className="pi"><Ic name="building" /></div><div className="pt"><strong>{item.location_name || item.name}</strong><span>{item.latitude}, {item.longitude} · {item.default_radius_meter} m</span></div></div>{caps?.can_manage_masters && <button className="btn danger sm" style={{ width: "auto", padding: "0 12px" }} type="button" disabled={isAnyBusy} onClick={() => deleteLocation(item.name)}>{isBusy(`delete-location-${item.name}`) ? "…" : "Delete"}</button>}</div>
+        <div className="row" key={item.name}><div className="prow" style={{ border: 0, padding: 0, flex: 1 }}><div className="pi"><Ic name="building" /></div><div className="pt"><strong>{item.location_name || item.name}</strong><span>{item.latitude}, {item.longitude} · {item.default_radius_meter} m</span></div></div>{caps?.can_manage_masters && <button className="btn danger sm" style={{ width: "auto", padding: "0 12px" }} type="button" disabled={isAnyBusy} onClick={() => deleteLocation(item.name, item.location_name)}>{isBusy(`delete-location-${item.name}`) ? "…" : "Delete"}</button>}</div>
       )) : <div className="empty"><h3>No locations</h3><p>No saved locations yet.</p></div>}
     </div>
     <div className="sec-lab">Employee assignments</div>
     <div className="list card" style={{ padding: "4px 15px" }}>
       {employee ? (employeeLocations.length ? employeeLocations.map((item: any) => (
-        <div className="row" key={item.assignment || item.name}><div className="prow" style={{ border: 0, padding: 0, flex: 1 }}><div className="pi"><Ic name="pin" /></div><div className="pt"><strong>{item.location_name || item.name}</strong><span>{item.radius_meter} m radius</span></div></div><button className="btn danger sm" style={{ width: "auto", padding: "0 12px" }} type="button" disabled={isAnyBusy} onClick={() => removeAssignment(item.assignment)}>{isBusy(`remove-assignment-${item.assignment}`) ? "…" : "Remove"}</button></div>
+        <div className="row" key={item.assignment || item.name}><div className="prow" style={{ border: 0, padding: 0, flex: 1 }}><div className="pi"><Ic name="pin" /></div><div className="pt"><strong>{item.location_name || item.name}</strong><span>{item.radius_meter} m radius</span></div></div><button className="btn danger sm" style={{ width: "auto", padding: "0 12px" }} type="button" disabled={isAnyBusy} onClick={() => removeAssignment(item.assignment, item.location_name || item.name, (employeeOptions.find((o: any) => o.value === employee) || {}).label)}>{isBusy(`remove-assignment-${item.assignment}`) ? "…" : "Remove"}</button></div>
       )) : <div className="empty"><h3>No assignments</h3><p>No active assignments for selected employee.</p></div>) : <div className="empty"><h3>Select employee</h3><p>Select an employee to view assignments.</p></div>}
     </div>
+    {data.staffLocations && <>
+      <div className="sec-lab">Staff locations <span className="num" style={{ color: "var(--faint)" }}>{staff.filter((s: any) => (s.locations || []).length).length}/{staff.length} assigned</span></div>
+      <div className="inp" style={{ marginBottom: 6 }}><Ic name="search" /><input value={staffQuery} onChange={(e) => setStaffQuery(e.target.value)} placeholder="Search name, post, project or location" /></div>
+      <label style={{ display: "flex", gap: 8, alignItems: "center", margin: "2px 2px 8px", fontSize: 13, color: "var(--faint)" }}><input type="checkbox" checked={staffNoLoc} onChange={(e) => setStaffNoLoc(e.target.checked)} /> Only staff without a location</label>
+      <div className="list card" style={{ padding: "4px 15px" }}>
+        {staffShown.length ? staffShown.slice(0, staffCap).map((s: any) => (
+          <div key={s.employee} style={{ padding: "10px 0", borderBottom: "1px solid var(--hair)" }}>
+            <div className="prow" style={{ border: 0, padding: 0, cursor: "pointer" }} onClick={() => loadEmployeeLocations(s.employee)}>
+              <div className="pi"><Ic name="user" /></div>
+              <div className="pt"><strong>{s.employee_name}</strong><span>{[s.employee, s.designation, s.project].filter(Boolean).join(" · ")}</span></div>
+            </div>
+            {(s.locations || []).length ? s.locations.map((l: any) => (
+              <div key={l.assignment} style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 0 0 46px" }}>
+                <span style={{ flex: 1, fontSize: 13 }}>{l.location_name} <span style={{ color: "var(--faint)" }}>· {l.radius_meter} m</span></span>
+                <button className="btn danger sm" style={{ width: "auto", padding: "0 12px" }} type="button" disabled={isAnyBusy} onClick={() => removeAssignment(l.assignment, l.location_name, s.employee_name)}>{isBusy(`remove-assignment-${l.assignment}`) ? "…" : "Remove"}</button>
+              </div>
+            )) : <div style={{ padding: "6px 0 0 46px", fontSize: 13, color: "var(--faint)" }}>No location assigned</div>}
+          </div>
+        )) : <div className="empty"><h3>No staff</h3><p>No staff match this search.</p></div>}
+        {staffShown.length > staffCap && <div className="empty"><p>Showing {staffCap} of {staffShown.length}. Search to find others.</p></div>}
+      </div>
+    </>}
   </>;
 }
 
@@ -2338,6 +2691,31 @@ function ShiftPolicy({ policies, flash, reload }: any) {
   </>;
 }
 
+// ---- Full context shown to every approver (HOD / Department Head / HR) on leave, late-early and regularization requests.
+function fmtApplied(v?: string) {
+  if (!v) return "";
+  const t = String(v).replace("T", " ");
+  const [d, tm] = t.split(" ");
+  return (fmtDMY(d) + " " + (tm ? tm.slice(0, 5) : "")).trim();
+}
+function hmOf(v?: string) { return v ? String(v).replace("T", " ").slice(11, 16) : "—"; }
+function hmFromTime(t?: string) {
+  if (!t) return "";
+  const [h, m] = String(t).split(":");
+  return `${String(h).padStart(2, "0")}:${(m || "00").padStart(2, "0")}`;
+}
+function monthLine(m: any) {
+  return m ? `${m.month}: Late ${m.late} · Early ${m.early} · Half day ${m.half_day} · Absent ${m.absent}` : "";
+}
+function empLine(x: any) { return [x.ctx_designation, x.ctx_project, x.ctx_branch].filter(Boolean).join(" · "); }
+function ApprovalDetails({ rows, reason, reasonLabel }: { rows: [string, any][]; reason?: string; reasonLabel?: string }) {
+  const shown = rows.filter(([, v]) => v !== undefined && v !== null && v !== "");
+  return <div style={{ marginTop: 10, padding: "9px 11px", borderRadius: 11, background: "var(--iris-tint)", fontSize: 11.5, lineHeight: 1.6 }}>
+    <div style={{ marginBottom: 6 }}><span style={{ color: "var(--faint)" }}>{reasonLabel || "Reason"}: </span><b>{reason && String(reason).trim() ? reason : "—"}</b></div>
+    {shown.map(([k, v]) => <div key={k} style={{ display: "flex", justifyContent: "space-between", gap: 12 }}><span style={{ color: "var(--faint)", flexShrink: 0 }}>{k}</span><b style={{ textAlign: "right" }}>{v}</b></div>)}
+  </div>;
+}
+
 // Missing Mark In/Out (self-service) issue types: HR just accepts or rejects the
 // employee's claim - the actual Check-In/Check-Out punch is auto-filled server
 // side from the employee's own shift start/end time, no manual time entry needed.
@@ -2369,6 +2747,18 @@ function Regularization({ items, flash, reload }: any) {
       const missingPunch = MISSING_PUNCH_APPROVE_ACTION[r.issue_type];
       return <div className="card" style={{ marginBottom: 11 }} key={r.name}>
         <div style={{ display: "flex", alignItems: "center", gap: 11 }}><div className="qa" style={{ width: 38, height: 38, borderRadius: 11, background: "var(--iris-tint)", color: "var(--iris)", display: "grid", placeItems: "center" }}><Ic name="refresh" style={{ width: 17, height: 17 }} /></div><div style={{ flex: 1, minWidth: 0 }}><strong style={{ fontSize: 13 }}>{r.employee_name || r.employee}</strong><div style={{ fontSize: 11, color: "var(--faint)" }}>{fmtDMY(r.attendance_date)} · {r.issue_type} · {r.policy_action || "Review"}</div></div></div>
+        <ApprovalDetails reason={r.remarks} rows={[
+          ["Employee", empLine(r)],
+          ["Shift", r.ctx_shift],
+          ["Date", fmtDMY(r.attendance_date)],
+          ["Request", r.issue_type],
+          ["Punches (IN / OUT)", (r.ctx_punch_in || r.ctx_punch_out) ? `${r.ctx_punch_in || "—"} / ${r.ctx_punch_out || "—"}` : "No punch"],
+          ["Attendance (IN / OUT)", (r.in_time || r.out_time) ? `${hmOf(r.in_time)} / ${hmOf(r.out_time)}` : ""],
+          ["Working hours (after break)", r.working_hours ? `${r.working_hours} h` : ""],
+          ["Policy action", r.policy_action],
+          ["Applied on", fmtApplied(r.creation)],
+          ["This month", monthLine(r.ctx_month)],
+        ]} />
         <div style={{ display: "flex", gap: 9, marginTop: 12, flexWrap: "wrap" }}>
           {missingPunch ? <>
             <button className="btn ok sm" style={{ flex: 1, minWidth: 88 }} type="button" disabled={isAnyBusy} onClick={() => decide(r, missingPunch.action)}>{isBusy(`${missingPunch.action}-${r.name}`) ? "…" : missingPunch.label}</button>
@@ -2403,7 +2793,18 @@ function LeaveApproval({ leaves, flash, reload }: any) {
           <div style={{ flex: 1, minWidth: 0 }}><strong style={{ fontSize: 13 }}>{nm}</strong><div style={{ fontSize: 11, color: "var(--faint)" }}>{l.leave_type} · <span className="num cy">{fmtDMY(l.from_date)} → {fmtDMY(l.to_date)}</span>{l.half_day ? " · Half day" : ""}</div></div>
           <Chip kind="pend">{st}</Chip>
         </div>
-        {(l.recent_leave_count !== undefined && l.recent_leave_count !== null) && <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 6 }}>Leave taken in last 15 days: <b>{l.recent_leave_count} day(s)</b></div>}
+        <ApprovalDetails reason={l.description} rows={[
+          ["Employee", empLine(l)],
+          ["Shift", l.ctx_shift],
+          ["Leave type", l.leave_type],
+          ["From → To", `${fmtDMY(l.from_date)} → ${fmtDMY(l.to_date)}`],
+          ["Days", l.total_leave_days !== undefined && l.total_leave_days !== null ? `${l.total_leave_days}${l.half_day ? " (half day)" : ""}` : ""],
+          ["Balance of this leave type", l.ctx_leave_balance !== undefined && l.ctx_leave_balance !== null ? `${l.ctx_leave_balance} day(s)` : ""],
+          ["Applied on", fmtApplied(l.creation)],
+          ["Attendance this month", monthLine(l.ctx_month)],
+        ]} />
+        {(l.recent_leave_count !== undefined && l.recent_leave_count !== null) && <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 6 }}>Leave taken in last 15 days (approved + pending): <b>{l.recent_leave_count} day(s)</b></div>}
+        {(l.recent_leave_after_count !== undefined && l.recent_leave_after_count !== null) && <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 2 }}>Leave in next 15 days (approved + pending): <b>{l.recent_leave_after_count} day(s)</b></div>}
         <div style={{ display: "flex", gap: 9, marginTop: 12 }}>
           <button className="btn ok sm" style={{ flex: 1 }} type="button" disabled={isAnyBusy} onClick={() => decide(l.name, true)}><Ic name="check" /> {isBusy(`approve-${l.name}`) ? "…" : st === "Pending Admin Approval" ? "Final approve" : "Approve"}</button>
           <button className="btn danger sm" style={{ flex: 1 }} type="button" disabled={isAnyBusy} onClick={() => decide(l.name, false)}><Ic name="close" /> {isBusy(`reject-${l.name}`) ? "…" : "Reject"}</button>
@@ -2426,9 +2827,21 @@ function LateEarlyApproval({ items, flash, reload }: any) {
       return <div className="card" style={{ marginBottom: 11 }} key={a.name}>
         <div style={{ display: "flex", alignItems: "center", gap: 11 }}>
           <div className="qa" style={{ width: 38, height: 38, borderRadius: 11, background: "var(--iris-tint)", color: "var(--iris)", display: "grid", placeItems: "center", fontFamily: "var(--font-mono)", fontWeight: 600, fontSize: 13 }}>{empInitials(nm)}</div>
-          <div style={{ flex: 1, minWidth: 0 }}><strong style={{ fontSize: 13 }}>{nm}</strong><div style={{ fontSize: 11, color: "var(--faint)" }}>{a.application_type} · <span className="num cy">{fmtDMY(a.application_date)}</span> · {a.expected_time}</div>{a.reason && <div style={{ fontSize: 11, color: "var(--faint)", marginTop: 3 }}>{a.reason}</div>}</div>
+          <div style={{ flex: 1, minWidth: 0 }}><strong style={{ fontSize: 13 }}>{nm}</strong><div style={{ fontSize: 11, color: "var(--faint)" }}>{a.application_type} · <span className="num cy">{fmtDMY(a.application_date)}</span> · {a.expected_time}</div></div>
           <Chip kind="pend">{a.status || "Pending"}</Chip>
         </div>
+        <ApprovalDetails reason={a.reason} rows={[
+          ["Employee", empLine(a)],
+          ["Shift", a.ctx_shift || a.shift_name],
+          ["Request", a.application_type],
+          ["Date", fmtDMY(a.application_date)],
+          [a.application_type === "Late Coming" ? "Coming at" : "Leaving at", hmFromTime(a.expected_time)],
+          ["Punches today (IN / OUT)", (a.ctx_punch_in || a.ctx_punch_out) ? `${a.ctx_punch_in || "—"} / ${a.ctx_punch_out || "—"}` : "No punch yet"],
+          ["Late + Early this month", a.ctx_month_late_early !== undefined ? `${a.ctx_month_late_early} (before this one)` : ""],
+          ["Dept Head approved", a.dept_head_approved_by ? `${a.dept_head_approved_by} · ${fmtApplied(a.dept_head_approved_on)}` : ""],
+          ["Applied on", fmtApplied(a.creation)],
+          ["This month", monthLine(a.ctx_month)],
+        ]} />
         <div style={{ display: "flex", gap: 9, marginTop: 12 }}>
           <button className="btn ok sm" style={{ flex: 1 }} type="button" disabled={isAnyBusy} onClick={() => decide(a.name, true)}><Ic name="check" /> {isBusy(`approve-${a.name}`) ? "…" : "Approve"}</button>
           <button className="btn danger sm" style={{ flex: 1 }} type="button" disabled={isAnyBusy} onClick={() => decide(a.name, false)}><Ic name="close" /> {isBusy(`reject-${a.name}`) ? "…" : "Reject"}</button>
@@ -2497,7 +2910,7 @@ function CancellationApproval({ leaves, lateEarly, flash, reload }: any) {
 
 function Employees({ employees, open, selectEmployee }: any) {
   const [query, setQuery] = useState("");
-  const filtered = (employees || []).filter((employee: any) => `${employee.name} ${employee.employee_name || ""} ${employee.department || ""} ${employee.designation || ""}`.toLowerCase().includes(query.toLowerCase()));
+  const filtered = (employees || []).filter((employee: any) => `${employee.name} ${employee.employee_name || ""} ${employee.department || ""} ${employee.designation || ""} ${employee.project || ""}`.toLowerCase().includes(query.toLowerCase()));
   const openFace = (employee: any) => { selectEmployee(employee.name); open("face"); };
   return <>
     <div className="inp" style={{ marginBottom: 4 }}><Ic name="search" /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by name or ID" /></div>
@@ -2506,7 +2919,7 @@ function Employees({ employees, open, selectEmployee }: any) {
       {filtered.length ? filtered.map((e: any) => (
         <div className="row" key={e.name} onClick={() => openFace(e)} style={{ cursor: "pointer" }}>
           <div className="qa" style={{ width: 36, height: 36, borderRadius: 11, background: "var(--iris-tint)", color: "var(--iris)", display: "grid", placeItems: "center", fontFamily: "var(--font-mono)", fontWeight: 600, fontSize: 12 }}>{empInitials(e.employee_name || e.name)}</div>
-          <div className="mid"><strong>{e.employee_name || e.name}</strong><span>{e.department || e.designation || e.name}</span></div>
+          <div className="mid"><strong>{e.employee_name || e.name}</strong><span>{[e.designation, e.project || e.department].filter(Boolean).join(" · ") || e.name}</span></div>
           <div style={{ display: "flex", gap: 6 }}><Chip kind={e.face_registered ? "ok" : "pend"}>Face</Chip><Chip kind={e.location_count ? "ok" : "pend"}>Loc</Chip></div>
         </div>
       )) : <div className="empty"><h3>No employees</h3><p>No employee data loaded.</p></div>}
@@ -2605,6 +3018,20 @@ function Profile({ profile, open, onLogout, caps }: any) {
       <div className="prow"><div className="pi"><Ic name="camera" /></div><div className="pt"><strong>Face</strong></div><span className="pv">{profile?.face_status?.pending ? "Waiting for approval" : profile?.face_status?.registered ? "Ready" : "Pending"}</span></div>
       <div className="prow"><div className="pi"><Ic name="mail" /></div><div className="pt"><strong>User</strong><span>{profile?.user_id || "—"}</span></div></div>
     </div>
+    {(() => {
+      const ap = profile?.approvers || caps?.my_approvers || {};
+      const rows: [string, string][] = ap.sole
+        ? [["All my requests", ap.dept_head]]
+        : [["Department Head", ap.dept_head || "—"], ["Leave", ap.leave], ["Late / Early", ap.late_early], ["On Duty", ap.on_duty], ["Regularization", ap.regularization]];
+      const shown = rows.filter(([, v]) => v);
+      if (!shown.length) return null;
+      return <>
+        <div className="sec-lab">My approvers</div>
+        <div className="card" style={{ padding: "4px 15px" }}>
+          {shown.map(([k, v]) => <div className="prow" key={k}><div className="pi"><Ic name="check" /></div><div className="pt"><strong>{k}</strong><span>{v}</span></div></div>)}
+        </div>
+      </>;
+    })()}
     <button className="btn ghost mt" type="button" onClick={() => open("settings")}><Ic name="gear" /> Settings</button>
     <button className="btn danger mt" type="button" disabled={loggingOut} onClick={doLogout}><Ic name="logout" /> {loggingOut ? "Logging out…" : "Log out"}</button>
   </>;

@@ -2,6 +2,7 @@
 # For license information, please see license.txt
 
 import frappe
+from jew_hrms_mobile.rules import live as _hr_live
 from frappe import _
 from frappe.utils import add_days, cint, date_diff, flt, getdate
 
@@ -17,6 +18,13 @@ MONTHS = ["January", "February", "March", "April", "May", "June",
 # Excel column -> Salary Component name, same 4 earning + 5 deduction columns the
 # existing "Monthly Leave and Salary Summary" report already breaks out individually.
 EARNING_COMPONENTS = ["Basic", "House Rent Allowance", "Special Allowance", "Tiffin Allowance"]
+
+
+def _full_pay_components():
+	"""Components paid in full regardless of attendance (HR Rules Center: Payroll → Components paid in full)."""
+	v = _hr_live("pay.full", "Tiffin Allowance")
+	names = v if isinstance(v, (list, tuple)) else str(v or "").split(",")
+	return {str(x).strip() for x in names if str(x).strip()} or {"Tiffin Allowance"}
 DEDUCTION_COMPONENTS = ["Provident Fund", "ESIC", "Professional Tax", "TDS", "Advance"]
 
 EARNING_FIELD_MAP = {
@@ -45,6 +53,11 @@ def execute(filters=None):
 	if not filters.get("from_date") or not filters.get("to_date"):
 		frappe.throw(_("From Date and To Date are required."))
 	columns = get_columns()
+	if cint(_hr_live("proj.np26", frappe.conf.get("jew_np2_6j_rules"))):
+		columns += [
+			{"label": _("National Holiday Duty (days)"), "fieldname": "nhd_days", "fieldtype": "Float", "width": 120},
+			{"label": _("National Holiday Duty Payment"), "fieldname": "nhd_payment", "fieldtype": "Currency", "width": 140},
+		]
 	data = get_data(filters)
 	return columns, data
 
@@ -263,10 +276,11 @@ def get_data(filters):
 
 		gross_salary = 0.0
 		total_salary = 0.0
+		full_pay = _full_pay_components()
 		for component in EARNING_COMPONENTS:
 			field = EARNING_FIELD_MAP[component]
 			gross_amt = flt(earnings.get(component, 0))
-			if component == "Tiffin Allowance":
+			if component in full_pay:
 				# Verified against real Salary Structure / historical Salary Slip data:
 				# Tiffin Allowance is paid in full regardless of attendance in this
 				# company's actual practice, even though the Salary Component master
@@ -279,6 +293,13 @@ def get_data(filters):
 			row[f"{field}_earned"] = earned
 			gross_salary += gross_amt
 			total_salary += earned
+		if cint(_hr_live("proj.np26", frappe.conf.get("jew_np2_6j_rules"))):
+			from jew_hrms_mobile import api as _jew_api
+			_daily = (sum(flt(earnings.get(c, 0)) for c in ("Basic", "House Rent Allowance", "Special Allowance")) / working_days) if working_days else 0
+			_duty, _nd, _pay = _jew_api._np26_nhd_amount(emp.name, from_date, to_date, _daily)
+			row["nhd_days"], row["nhd_payment"] = _nd, _pay
+			total_salary += _pay
+			gross_salary += _pay
 		row["gross_salary"] = gross_salary
 		row["total_salary"] = total_salary
 
@@ -428,6 +449,10 @@ def _row_from_existing_salary_slip(emp, from_date, to_date):
 		row[f"{field}_earned"] = amt
 	for component in DEDUCTION_COMPONENTS:
 		row[DEDUCTION_FIELD_MAP[component]] = detail_by_component.get(component, 0)
+	if cint(_hr_live("proj.np26", frappe.conf.get("jew_np2_6j_rules"))):
+		from jew_hrms_mobile import api as _jew_api
+		row["nhd_payment"] = detail_by_component.get("National Holiday Duty Payment - NP2 Tikamgarh", 0)
+		row["nhd_days"] = sum(w for _d, w, _n in _jew_api._np26_nhd_duty(emp.name, from_date, to_date)) if row["nhd_payment"] else 0
 	return row
 
 

@@ -169,10 +169,11 @@ function jewPunchAuditBuild(page) {
 	let NPD = null, EXD = null, exLoading = false, ROWS = [], EMP = {}, loading = true, loadError = null, loadedAt = 0, seq = 0;
 	let RPD = null, rpLoading = false; const rpCache = {};
 	let LCD = null, lcLoading = false;   // Live check tab (server: get_live_check / set_live_check)
+	let TCD = null, tcLoading = false, tcKey = "";   // Time changed tab (server: get_time_change)
 	const S = { range: "month", month: curMonth(), from: "", to: "", q: "", dept: "", loc: "", proj: "", type: "", src: "", dev: "", onlyFlag: false, onlyPhoto: false, tab: "mon", kpi: null, anim: true, empView: null, npLogin: true, npHide: false, exChip: "all", exView: "tbl", exEmp: null,
-		rp: "month", rpMonth: curMonth(), rpYear: String(new Date().getFullYear()), rpView: "reg", rpEmp: null, rpChip: "all", lvChip: "all", lvSt: "all", lvW: "", lvDate: "", lcChip: "all" };
+		rp: "month", rpMonth: curMonth(), rpYear: String(new Date().getFullYear()), rpView: "reg", rpEmp: null, rpChip: "all", lvChip: "all", lvSt: "all", lvW: "", lvDate: "", lcChip: "all", tcChip: "clear", tcEmp: null };
 	// Deep link (DUX portal cards): /desk/punch-audit?tab=rep (Attendance report) or ?tab=lv (Leave & on duty), optional &period=year
-	const TABS = ["mon", "np", "ex", "rep", "lv", "sus", "all", "dev", "emp", "lc"];
+	const TABS = ["mon", "np", "ex", "rep", "lv", "sus", "all", "dev", "emp", "lc", "tc"];
 	let urlTabSeen = "";
 	function applyUrlTab() {
 		let p; try { p = new URLSearchParams(window.location.search); } catch (e) { return false; }
@@ -298,6 +299,7 @@ function jewPunchAuditBuild(page) {
 		DATA = r.data; NPD = nr.ok && nr.data ? nr.data : null; cache[key] = { at: Date.now(), data: DATA, np: NPD }; EXD = null; startEx(key); loadedAt = Date.now();
 		prepare(); syncSettings(); fillSelects(); S.anim = true; render();
 		if (!RPD && !rpLoading) loadReport();
+		if (S.tab === "tc") loadTc();
 	}
 	// Attendance report (month-wise / year-wise) - one call feeds both the "Attendance report" and "Leave & on duty" tabs
 	const rpArgs = () => S.rp === "year" ? { period: "year", year: S.rpYear } : { period: "month", month: S.rpMonth };
@@ -946,7 +948,7 @@ function jewPunchAuditBuild(page) {
 		if (was) m.scrollTop = top;
 	}
 	function closeEmpModal() { S.rpEmp = null; renderEmpModal(); }
-	// ---- WhatsApp message (opens WhatsApp with the text filled in - the user presses Send there)
+	// ---- WhatsApp message: "Send" sends it straight from the company WhatsApp number (server: send_wa_message); "Open WhatsApp" is the old way (WhatsApp opens with the text filled in, the user presses Send there)
 	const WA_KINDS = [["in", "Mark In not done today"], ["nopunch", "No attendance for days"], ["out", "Reminder: Mark Out today"], ["missout", "Mark Out missed"], ["face", "Face not registered"], ["fpend", "Face approval pending"], ["loc", "Location not assigned"], ["nologin", "No app login"], ["custom", "My own message"]];
 	let waEmp = null, waCtx = "rp";   // waCtx: "np" = opened from the Not punched tab (row from NPD), "rp" = report / popup (row from RPD)
 	const npEmpOf = (id) => ((NPD && NPD.employees) || []).find((e) => e.id === id) || null;
@@ -1012,8 +1014,8 @@ function jewPunchAuditBuild(page) {
 			+ '<div class="wf">' + mob
 			+ '<label><span class="lbl">Message about</span><div class="in"><select id="waKind">' + WA_KINDS.map((x) => '<option value="' + x[0] + '"' + (x[0] === k0 ? " selected" : "") + '>' + x[1] + '</option>').join("") + '</select><span class="chev">' + ic("chevron", 14) + '</span></div></label>'
 			+ '<label><span class="lbl">Reason · type it here, it goes into the message</span><div class="in"><input id="waWhy" maxlength="300" placeholder="e.g. Kal 23 Nov ko aapka punch site se bahar ka aaya hai" autocomplete="off"></div></label>'
-			+ '<label><span class="lbl">Message · you can edit it</span><textarea id="waTxt">' + esc(waText(e, k0, s, "")) + '</textarea></label></div>'
-			+ '<div class="mf"><button type="button" class="btn" data-wm="close">Cancel</button><button type="button" class="btn wag" data-wm="go">' + ic("wa", 15) + 'Open WhatsApp</button></div></div>';
+			+ '<label><span class="lbl">Message · you can edit it</span><textarea id="waTxt">' + esc(waText(e, k0, s, "")) + '</textarea></label><span class="hint">Send goes straight from the company WhatsApp number. Open WhatsApp opens WhatsApp for you to press Send there.</span></div>'
+			+ '<div class="mf"><button type="button" class="btn" data-wm="close">Cancel</button><button type="button" class="btn" data-wm="open" title="Open WhatsApp with this text; you press Send there">Open WhatsApp</button><button type="button" class="btn wag" data-wm="go">' + ic("wa", 15) + 'Send</button></div></div>';
 		m.classList.add("on"); m.setAttribute("aria-hidden", "false");
 		const f = root.getElementById(e.mob ? "waWhy" : "waNum"); if (f && (!e.mob || k0 === "custom")) setTimeout(() => f.focus(), 30);
 	}
@@ -1050,6 +1052,28 @@ function jewPunchAuditBuild(page) {
 			else toast("WhatsApp opened · could not save the number");
 		});
 		else toast("WhatsApp opened - press Send there");
+	}
+	async function waSend() {   // send the message from the company WhatsApp number (server -> gateway), no WhatsApp window
+		const e = waEmpOf(waEmp); if (!e) { closeWa(); return; }
+		const box = root.getElementById("waNum"), num = e.mob || normMob(box ? box.value : ""), txt = root.getElementById("waTxt").value.trim();
+		if (!num) { waSync(); root.getElementById("waHint").classList.add("err"); if (box) box.focus(); toast("Enter a 10-digit mobile number"); return; }
+		if (!txt) { root.getElementById("waTxt").focus(); toast("Write a message first"); return; }
+		const btn = root.querySelector('[data-wm="go"]'), label = btn ? btn.innerHTML : "";
+		if (btn) { if (btn.disabled) return; btn.disabled = true; btn.innerHTML = ic("wa", 15) + "Sending..."; }
+		const r = await callApi("send_wa_message", { employee: e.id, mobile: num, text: txt });
+		if (!r.ok) { if (btn) { btn.disabled = false; btn.innerHTML = label; } toast("Message not sent - try again, or use Open WhatsApp"); return; }
+		const save = !e.mob && !!box && root.getElementById("waSave").checked;   // read before the box is closed
+		closeWa();
+		const first = e.name.split(" ")[0];
+		if (save) callApi("save_employee_mobile", { employee: e.id, mobile: num }).then((x) => {
+			if (x.ok && x.data) {
+				const put = (list) => (list || []).forEach((y) => { if (y.id === e.id) y.mob = x.data.mob; });
+				put(RPD && RPD.employees); put(NPD && NPD.employees); put(Object.values(WA_X));
+				Object.values(rpCache).forEach((c) => put(c.data && c.data.employees)); Object.values(cache).forEach((c) => put(c.np && c.np.employees));
+				toast("WhatsApp sent to " + first + " · number saved"); render(); }
+			else toast("WhatsApp sent to " + first + " · could not save the number");
+		});
+		else toast("WhatsApp sent to " + first);
 	}
 	// Leave & on duty: leave applications, half days (half-day leave / duty, or a half day marked on attendance) and on-duty requests
 	const LV_CHIPS = [["all", "All"], ["leave", "Leave"], ["half", "Half day"], ["od", "On duty"], ["late", "Late coming"], ["early", "Early going"]];
@@ -1169,6 +1193,7 @@ function jewPunchAuditBuild(page) {
 		const wait = (h, p) => '<div class="card accent turn"><div class="empty"><img class="mascot" src="' + MASCOT + '" alt=""><h3>' + h + '</h3><p>' + p + '</p></div></div>';
 		if (!LCD) return lcLoading ? wait('<span class="shim">Reading employees…</span>', "Collecting the employees you can switch the live face check for.") : wait("Could not load the live check list", "Press Refresh to try again.");
 		if (!LCD.ready) return wait("Live check is not set up on this site", "Ask the HRMS admin to add the Live face check field.");
+		if (LCD.allowed === false) return wait("Live check is switched by HR", "Only HR can turn the live face check on or off. Ask HR if someone in your team needs it.");
 		const base = lcBase(), match = (r, c) => c === "all" || (c === "on" ? !!r.live : !r.live), list = base.filter((r) => match(r, S.lcChip));
 		const pills = [pill("camera", "Show", (LC_CHIPS.find((x) => x[0] === S.lcChip) || LC_CHIPS[0])[1], "cyan")];
 		if (S.q) pills.push(pill("user", "Employee", S.q, "iris"));
@@ -1177,17 +1202,76 @@ function jewPunchAuditBuild(page) {
 		if (S.loc) pills.push(pill("pin", "Assigned location", S.loc, "iris"));
 		pills.push(LCD.all ? pill("box", "Scope", "All employees", "iris") : pill("user", "Scope", "Your team · " + ((LCD.viewer && LCD.viewer.team_size) || base.length) + " employees", "iris"));
 		const note = '<div class="lcnote">' + ic("info", 15) + '<span>When <b>Live check</b> is ON, the person has to turn their head (a live scan) in the app before Mark In and Mark Out, so a photo or a video on another phone cannot mark attendance. Everybody else keeps the normal selfie. A change works from their next punch.'
-			+ (LCD.all ? "" : " You can switch it for the people in your team; your own is switched by HR or your Dept Head.") + '</span></div>';
+			+ (LCD.all ? " Nobody can switch their own." : " You can switch it for the people in your team; your own is switched by HR.") + '</span></div>';
 		const bar = '<div class="xbar">' + LC_CHIPS.map((x) => '<button type="button" class="xchip' + (S.lcChip === x[0] ? " on" : "") + '" data-lcc="' + x[0] + '">' + x[1] + ' <span class="n">' + base.filter((r) => match(r, x[0])).length + '</span></button>').join("") + '</div>';
 		const meta = '<div class="meta"><span class="a"><b>' + list.length + '</b> ' + (list.length === 1 ? "employee" : "employees") + '</span><span class="b">Switch ON / OFF in the last column · saved at once</span></div>';
 		const face = (r) => (r.face === "ok" ? tag("ok", "Face approved") : r.face === "pending" ? tag("pending", "Face waiting for approval") : tag("err", "No face registered")) + (r.app ? "" : tag("draft", "No app login"));
 		const rows = list.map((r) => '<tr><td class="emp"><b>' + esc(r.name) + '</b><span><span class="id" style="font-size:12px">' + esc(r.id) + '</span> · ' + (r.dept ? esc(r.dept) : "No department") + (r.desig ? " · " + esc(r.desig) : "") + '</span></td>'
 			+ '<td>' + (r.proj ? esc(r.proj) : '<span class="sub">—</span>') + '</td><td class="chips">' + face(r) + '</td><td>' + (r.head ? esc(r.head) : '<span class="sub">—</span>') + '</td>'
-			+ '<td><button type="button" class="sw lcsw' + (r.live ? " on" : "") + (r.busy ? " busy" : "") + '" data-lc="' + esc(r.id) + '"' + (r.can ? "" : ' disabled title="Your own live check is switched by HR or your Dept Head"')
+			+ '<td><button type="button" class="sw lcsw' + (r.live ? " on" : "") + (r.busy ? " busy" : "") + '" data-lc="' + esc(r.id) + '"' + (r.can ? "" : ' disabled title="Your own live check is switched by someone else"')
 			+ ' aria-pressed="' + (r.live ? "true" : "false") + '" aria-label="Live check for ' + esc(r.name) + '"><i></i>' + (r.live ? "ON" : "OFF") + '</button></td></tr>').join("");
 		const table = '<div class="tscroll"><table class="dt xt"><thead><tr><th>Employee</th><th>Project</th><th>Face</th><th>Dept head</th><th>Live check</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
 		return '<div class="card accent' + (S.anim ? " turn" : "") + '"><div class="fbar"><div class="hd">' + ic("filter", 13) + 'Showing results for</div><div class="pills">' + pills.join("") + '</div></div>'
 			+ note + bar + meta + (list.length ? table : emptyBody("Nobody in this view", "Clear the employee, department or project filter, or pick another chip.")) + '</div>';
+	}
+	// ---- Time changed tab: punches made with a phone clock set by hand. Shown time = phone clock, real time = when the
+	// punch really reached the server. Same date range as the punch tabs; the server limits it to the user's team / projects.
+	const TC_CHIPS = [["clear", "Clear cases"], ["small", "Small difference"], ["nogain", "Nothing hidden"], ["all", "All"]];
+	function tcBase() {
+		const q = S.q.trim().toLowerCase();
+		return ((TCD && TCD.rows) || []).filter((r) => (!q || r.name.toLowerCase().includes(q) || r.id.toLowerCase().includes(q))
+			&& (!S.dept || r.dept === S.dept) && (!S.proj || r.proj === S.proj));
+	}
+	async function loadTc(force) {
+		const key = JSON.stringify(rangeArgs());
+		if (tcLoading || (!force && TCD && tcKey === key)) return;
+		tcLoading = true; TCD = null; tcKey = key; render();
+		const r = await callApi("get_time_change", rangeArgs());
+		tcLoading = false; TCD = r.ok && r.data ? r.data : null;
+		S.anim = true; render();
+	}
+	function tcKpiBlock() {
+		const b = tcBase(), sum = (k) => b.reduce((n, r) => n + r[k], 0), clear = b.filter((r) => r.level === "clear").length;
+		const K = [{ l: "Clear cases", v: clear, s: "time changed to hide late / early", c: "err" },
+			{ l: "Left early, OUT shown later", v: sum("out_hidden"), s: "punches", c: "pending" },
+			{ l: "Came late, IN shown earlier", v: sum("in_hidden"), s: "punches", c: "pending" },
+			{ l: "Phone date changed", v: sum("date_changed"), s: "punches", c: "" }];
+		$$("kpis").classList.add("k4");
+		$$("kpis").innerHTML = K.map((x) => '<div class="card kpi"><span class="lbl">' + x.l + '</span><span class="v ' + x.c + '">' + x.v + '</span><span class="s">' + x.s + '</span></div>').join("");
+		$$("lead").innerHTML = '<span class="num">' + clear + '</span> ' + (clear === 1 ? "employee" : "employees")
+			+ ' changed the phone time to hide coming late or leaving early, ' + esc(TCD.range.from) + ' to ' + esc(TCD.range.to) + '.';
+	}
+	function tcTime(s) { const d = new Date(String(s).replace(" ", "T")); return isNaN(d) ? esc(s) : esc(d.toLocaleString("en-IN", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit", hour12: true })); }
+	function tcView() {
+		const wait = (h, p) => '<div class="card accent turn"><div class="empty"><img class="mascot" src="' + MASCOT + '" alt=""><h3>' + h + '</h3><p>' + p + '</p></div></div>';
+		if (!TCD) return tcLoading ? wait('<span class="shim">Checking punch times…</span>', "Comparing the time on every punch with the time it really reached the server.") : wait("Could not load", "Press Refresh to try again.");
+		const base = tcBase(), match = (r, c) => c === "all" || r.level === c, list = base.filter((r) => match(r, S.tcChip));
+		const pills = [pill("alert", "Show", (TC_CHIPS.find((x) => x[0] === S.tcChip) || TC_CHIPS[0])[1], "cyan")];
+		if (S.q) pills.push(pill("user", "Employee", S.q, "iris"));
+		if (S.dept) pills.push(pill("building", "Department", S.dept, "iris"));
+		if (S.proj) pills.push(pill("box", "Project", S.proj, "iris"));
+		const note = '<div class="lcnote">' + ic("info", 15) + '<span>The app takes the Mark IN / Mark OUT time from the <b>phone clock</b>. If someone turns off automatic time and sets it by hand, the punch shows that time. '
+			+ '<b>Shown</b> = time on the punch (phone), <b>Real</b> = when the punch really reached the server. <b>+</b> = shown later (leaving early hidden), <b>−</b> = shown earlier (coming late hidden). Only punches the employee made himself are checked; '
+			+ TCD.min_diff + ' min or more counts, ' + TCD.clear_diff + ' min or more is a clear case.</span></div>';
+		const bar = '<div class="xbar">' + TC_CHIPS.map((x) => '<button type="button" class="xchip' + (S.tcChip === x[0] ? " on" : "") + '" data-tcc="' + x[0] + '">' + x[1] + ' <span class="n">' + base.filter((r) => match(r, x[0])).length + '</span></button>').join("") + '</div>';
+		const meta = '<div class="meta"><span class="a"><b>' + list.length + '</b> ' + (list.length === 1 ? "employee" : "employees") + '</span><span class="b">Click an employee to see every punch · Export gives one sheet per employee</span></div>';
+		const lvTag = (r) => r.level === "clear" ? tag("err", "Clear case") : r.level === "small" ? tag("pending", "Small difference") : tag("draft", "Nothing hidden");
+		const rows = list.map((r) => {
+			const open = S.tcEmp === r.id;
+			let h = '<tr data-tce="' + esc(r.id) + '" style="cursor:pointer"><td class="emp"><b>' + (open ? "▾ " : "▸ ") + esc(r.name) + '</b><span><span class="id" style="font-size:12px">' + esc(r.id) + '</span>' + (r.desig ? " · " + esc(r.desig) : "") + (r.mobile ? " · " + esc(r.mobile) : "") + '</span></td>'
+				+ '<td>' + (r.proj ? esc(r.proj) : '<span class="sub">—</span>') + '</td><td>' + (r.head ? esc(r.head) : '<span class="sub">—</span>') + '</td><td class="chips">' + lvTag(r) + '</td>'
+				+ '<td class="num">' + r.n + '</td><td class="num">' + (r.out_hidden || "") + '</td><td class="num">' + (r.in_hidden || "") + '</td><td class="num">' + (r.date_changed || "") + '</td><td class="num">' + r.max + ' min</td></tr>';
+			if (open) {
+				h += '<tr><td colspan="9" style="padding:0 8px 12px"><table class="dt xt" style="margin-top:4px"><thead><tr><th>Date</th><th>Punch</th><th>Shown (phone)</th><th>Real (server)</th><th>Difference</th><th>What happened</th></tr></thead><tbody>'
+					+ r.punches.map((p) => '<tr><td>' + esc(p.date.split("-").reverse().join("-")) + '</td><td>' + esc(p.type) + '</td><td>' + tcTime(p.shown) + '</td><td>' + tcTime(p.real) + '</td>'
+						+ '<td class="num" style="font-weight:700;color:' + (p.hidden ? "#b91c1c" : "inherit") + '">' + (p.diff > 0 ? "+" : "") + p.diff + ' min</td><td>' + esc(p.what) + '</td></tr>').join("")
+					+ '</tbody></table>' + (r.shift ? '<div class="sub" style="margin-top:6px">Shift: ' + esc(r.shift) + (r.shift_time ? " · " + esc(r.shift_time) : "") + '</div>' : "") + '</td></tr>';
+			}
+			return h;
+		}).join("");
+		const table = '<div class="tscroll"><table class="dt xt"><thead><tr><th>Employee</th><th>Project</th><th>Dept head</th><th>Result</th><th>Punches</th><th>Left early, OUT later</th><th>Late, IN earlier</th><th>Date changed</th><th>Biggest</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+		return '<div class="card accent' + (S.anim ? " turn" : "") + '"><div class="fbar"><div class="hd">' + ic("filter", 13) + 'Showing results for</div><div class="pills">' + pills.join("") + '</div></div>'
+			+ note + bar + meta + (list.length ? table : emptyBody("Nobody here", "No changed phone time in these dates for this filter. Try another chip or a longer date range.")) + '</div>';
 	}
 	function syncRpControls() {
 		const rp = isRp(), noRange = rp || S.tab === "lc";
@@ -1210,6 +1294,7 @@ function jewPunchAuditBuild(page) {
 		const list = baseList(); kpiBlock(list); $$("kpis").classList.remove("k4"); if (S.tab === "np" && !loading && !loadError) npKpiBlock(); else if (S.tab === "ex" && !loading && !loadError && EXD) exKpiBlock();
 		else if (S.tab === "rep" && RPD) rpKpiBlock(); else if (S.tab === "lv" && RPD) lvKpiBlock(); else if (isRp()) { $$("kpis").innerHTML = ""; $$("lead").innerHTML = rpLoading ? "Building the report for " + esc(rpLabel()) + "…" : ""; }
 		else if (S.tab === "lc") { if (LCD && LCD.ready) lcKpiBlock(); else { $$("kpis").innerHTML = ""; $$("lead").innerHTML = lcLoading ? "Reading the live check list…" : ""; } }
+		else if (S.tab === "tc") { if (TCD) tcKpiBlock(); else { $$("kpis").innerHTML = ""; $$("lead").innerHTML = tcLoading ? "Checking punch times…" : ""; } }
 		syncRpControls(); renderEmpModal();
 		const flaggedList = list.filter((p) => p.flagged);
 		let tabList = S.tab === "sus" ? flaggedList.slice().sort((a, b) => b.sev - a.sev) : (S.onlyFlag ? flaggedList : list);
@@ -1225,10 +1310,12 @@ function jewPunchAuditBuild(page) {
 			+ '<button class="tab' + (S.tab === "all" ? " on" : "") + '" data-t="all">All punches <span class="badge mono">' + list.length + '</span></button>'
 			+ '<button class="tab' + (S.tab === "dev" ? " on" : "") + '" data-t="dev">' + ic("phone", 14) + 'Devices <span class="badge mono">' + devCount + '</span></button>'
 			+ '<button class="tab' + (S.tab === "emp" ? " on" : "") + '" data-t="emp">' + ic("user", 14) + 'Employees <span class="badge mono">' + empCount + '</span></button>'
-			+ '<button class="tab' + (S.tab === "lc" ? " on" : "") + '" data-t="lc">' + ic("camera", 14) + 'Live check <span class="badge mono">' + (LCD && LCD.ready ? lcBase().filter((r) => r.live).length : "…") + '</span></button>'
+			+ (DATA && DATA.live_check === false ? "" : '<button class="tab' + (S.tab === "lc" ? " on" : "") + '" data-t="lc">' + ic("camera", 14) + 'Live check <span class="badge mono">' + (LCD && LCD.ready ? lcBase().filter((r) => r.live).length : "…") + '</span></button>')
+			+ '<button class="tab' + (S.tab === "tc" ? " on" : "") + '" data-t="tc">' + ic("clock", 14) + 'Time changed <span class="badge mono">' + (TCD ? tcBase().filter((r) => r.level === "clear").length : "…") + '</span></button>'
 			+ '<span class="sp"></span><button class="help" id="legendBtn">' + ic("info", 14) + 'How flags work</button>';
 		const v = $$("view");
 		if (S.tab === "lc") { v.innerHTML = lcView(); S.anim = false; return; }
+		if (S.tab === "tc") { v.innerHTML = tcView(); S.anim = false; return; }
 		if (isRp()) { v.innerHTML = S.tab === "rep" ? repView() : lvView(); S.anim = false; return; }
 		if (loading) { v.innerHTML = '<div class="card accent turn"><div class="empty"><img class="mascot" src="' + MASCOT + '" alt=""><h3><span class="shim">Reading punch data…</span></h3><p>Collecting punches, photos and devices for the selected dates.</p></div></div>'; S.anim = false; return; }
 		if (loadError) { v.innerHTML = '<div class="card accent"><div class="empty"><h3>Could not load punches</h3><p>' + esc(loadError) + '</p></div></div>'; return; }
@@ -1351,7 +1438,7 @@ function jewPunchAuditBuild(page) {
 	$$("photoToggle").addEventListener("click", () => { S.onlyPhoto = !S.onlyPhoto; $$("photoToggle").classList.toggle("on", S.onlyPhoto); render(); });
 	$$("resetBtn").addEventListener("click", () => { const rangeChanged = S.range !== "month" || S.month !== curMonth(); S.month = curMonth(); Object.assign(S, { q: "", dept: "", loc: "", proj: "", type: "", src: "", dev: "", onlyFlag: false, onlyPhoto: false, kpi: null, anim: true, empView: null, npLogin: true, npHide: false, exChip: "all", exView: "tbl", exEmp: null, rpEmp: null, lvChip: "all", lvSt: "all", lvW: "", lcChip: "all", rpChip: "all" }); ["fQ", "fDev", "fDept", "fType", "fSrc"].forEach((i) => { $$(i).value = ""; }); CBX.loc.reset(); CBX.proj.reset(); $$("flagToggle").classList.remove("on"); $$("photoToggle").classList.remove("on"); setRange("month"); if (rangeChanged) loadData(); else render(); toast("Filters reset"); });
 	$$("kpis").addEventListener("click", (ev) => { const b = ev.target.closest(".kpi.click"); if (!b) return; S.kpi = S.kpi === b.dataset.k ? null : b.dataset.k; if (S.kpi && S.tab !== "all" && S.tab !== "sus") S.tab = "sus"; S.anim = true; render(); });
-	$$("tabs").addEventListener("click", (ev) => { const b = ev.target.closest(".tab"); if (b) { S.tab = b.dataset.t; S.kpi = null; S.empView = null; S.exEmp = null; S.rpEmp = null; S.anim = true; render(); if (isRp() && !RPD && !rpLoading) loadReport(); if (S.tab === "lc" && !LCD && !lcLoading) loadLive(); return; } if (ev.target.closest("#legendBtn")) $$("legend").classList.toggle("show"); });
+	$$("tabs").addEventListener("click", (ev) => { const b = ev.target.closest(".tab"); if (b) { S.tab = b.dataset.t; S.kpi = null; S.empView = null; S.exEmp = null; S.rpEmp = null; S.anim = true; render(); if (isRp() && !RPD && !rpLoading) loadReport(); if (S.tab === "lc" && !LCD && !lcLoading) loadLive(); if (S.tab === "tc") loadTc(); return; } if (ev.target.closest("#legendBtn")) $$("legend").classList.toggle("show"); });
 	// report period: Month-wise / Year-wise + month / year pickers (only shown on the two report tabs)
 	{
 		const t = new Date(); let h = "", y = "";
@@ -1392,6 +1479,8 @@ function jewPunchAuditBuild(page) {
 		const wb = ev.target.closest("[data-wa]"); if (wb) { openWa(wb.dataset.wa, S.tab === "np" ? "np" : S.tab === "mon" ? "mon" : "rp"); return; }
 		const lsw = ev.target.closest("[data-lc]"); if (lsw) { if (!lsw.disabled) toggleLive(lsw.dataset.lc); return; }
 		const lcc = ev.target.closest("[data-lcc]"); if (lcc) { S.lcChip = lcc.dataset.lcc; S.anim = false; render(); return; }
+		const tcc = ev.target.closest("[data-tcc]"); if (tcc) { S.tcChip = tcc.dataset.tcc; S.tcEmp = null; S.anim = false; render(); return; }
+		const tce = ev.target.closest("[data-tce]"); if (tce) { S.tcEmp = S.tcEmp === tce.dataset.tce ? null : tce.dataset.tce; S.anim = false; render(); return; }
 		const rb = ev.target.closest("[data-rp]"); if (rb) { rpAction(rb); return; }
 		const lb = ev.target.closest("[data-lv]"); if (lb) { const p = lb.dataset.lv.split(":"); if (p[0] === "chip") S.lvChip = p[1]; else if (p[0] === "st") S.lvSt = p[1]; S.anim = false; render(); return; }
 		const xb = ev.target.closest("[data-ex]"); if (xb) { const i = xb.dataset.ex.indexOf(":"), a = i < 0 ? xb.dataset.ex : xb.dataset.ex.slice(0, i), v2 = i < 0 ? "" : xb.dataset.ex.slice(i + 1); if (a === "chip") S.exChip = v2; else if (a === "view") S.exView = v2; else if (a === "back") S.exEmp = null; else if (a === "emp") { S.exEmp = v2; if (exOneDay()) { S.month = curMonth(); setRange("month"); loadData(); return; } } S.anim = false; render(); if (a === "emp" || a === "back") $$("tabs").scrollIntoView({ behavior: "smooth", block: "start" }); return; }
@@ -1429,7 +1518,7 @@ function jewPunchAuditBuild(page) {
 	$$("wam").addEventListener("click", (ev) => {
 		if (ev.target === $$("wam")) { closeWa(); return; }
 		const b = ev.target.closest("[data-wm]"); if (!b) return;
-		if (b.dataset.wm === "close") closeWa(); else if (b.dataset.wm === "go") waGo();
+		if (b.dataset.wm === "close") closeWa(); else if (b.dataset.wm === "go") waSend(); else if (b.dataset.wm === "open") waGo();
 	});
 	$$("wam").addEventListener("input", (ev) => { if (ev.target.id === "waNum") waSync(); else if (ev.target.id === "waWhy") waRewrite(); });
 	$$("wam").addEventListener("change", (ev) => {
@@ -1453,11 +1542,12 @@ function jewPunchAuditBuild(page) {
 	});
 	$$("exportBtn").addEventListener("click", () => {
 		if (isRp()) { rpExport(S.rpEmp); return; }
+		if (S.tab === "tc") { const b = rangeArgs(); b.filters = JSON.stringify({ q: S.q, dept: S.dept, proj: S.proj, level: S.tcChip }); window.open("/api/method/" + API + "export_time_change?" + new URLSearchParams(b).toString(), "_blank"); toast("Preparing the Excel file…"); return; }
 		const a = rangeArgs(); a.filters = JSON.stringify({ q: S.q, dept: S.dept, loc: S.loc, proj: S.proj, type: S.type, src: S.src, dev: S.dev, only_flag: S.onlyFlag ? 1 : 0, only_photo: S.onlyPhoto ? 1 : 0, kpi: S.kpi || "" });
 		if (S.tab === "ex") { const b = rangeArgs(); b.filters = JSON.stringify({ q: S.q, dept: S.dept, loc: S.loc, proj: S.proj, chip: S.exChip }); window.open("/api/method/" + API + "export_exceptions?" + new URLSearchParams(b).toString(), "_blank"); } else if (S.tab === "np") { const b = rangeArgs(); b.filters = JSON.stringify({ q: S.q, dept: S.dept, loc: S.loc, proj: S.proj, only_login: S.npLogin ? 1 : 0, hide_covered: S.npHide ? 1 : 0 }); window.open("/api/method/" + API + "export_not_punched?" + new URLSearchParams(b).toString(), "_blank"); } else window.open("/api/method/" + API + "export_punch_audit?" + new URLSearchParams(a).toString(), "_blank");
 		toast("Preparing the Excel file…");
 	});
-	$$("refreshBtn").addEventListener("click", () => { if (S.tab === "lc") loadLive(true); else if (isRp()) loadReport(true); else loadData(true); toast("Refreshed"); });
+	$$("refreshBtn").addEventListener("click", () => { if (S.tab === "lc") loadLive(true); else if (S.tab === "tc") { loadTc(true); loadData(true); } else if (isRp()) loadReport(true); else loadData(true); toast("Refreshed"); });
 	$$("backBtn").addEventListener("click", () => { if (window.history.length > 1) window.history.back(); else frappe.set_route(""); });
 	$$("themeBtn").addEventListener("click", () => { const cur = host.getAttribute("data-theme"); localTheme = cur === "dark" ? "light" : "dark"; try { localStorage.setItem("pa-theme", localTheme); } catch (e) { /* ignore */ } applyTheme(); });
 	$$("retention").addEventListener("change", async (e) => { const days = parseInt(e.target.value, 10); const r = await callApi("save_settings", { retention_days: days }); if (r.ok) { DATA.retention_days = days; toast("Photos will be kept for " + days + " days"); } else toast("Could not save the setting"); });
@@ -1471,6 +1561,7 @@ function jewPunchAuditBuild(page) {
 	buildLegend(); applyTheme();
 	if (isRp()) loadReport();
 	if (S.tab === "lc") loadLive();
+	if (S.tab === "tc") loadTc();
 	loadData(true);
 	return { onShow() {
 		if (applyUrlTab()) { render(); if (isRp() && !rpLoading && (!RPD || RPD.period !== S.rp)) loadReport(); if (S.tab === "lc" && !LCD && !lcLoading) loadLive(); }
