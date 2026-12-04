@@ -1,4 +1,6 @@
-// HR Rules Center – every section works like an app: list view, New button, click a row → popup with details and Edit / Delete.
+// HR Rules Center – every section works like an app: list view, New button, Edit / Delete on every row, click a row → popup with details.
+// Built-in rules: Edit = name, description and value; Delete = taken off the lists, saved value + overrides removed (app uses the
+// original value), kept under "Deleted rules" where Restore brings it back.
 // Values saved here are only read by attendance / leave / payroll code for rules marked "Used by the app" (site switch jew_hr_rules_live).
 frappe.pages["hr-rules-center"].on_page_load = function (wrapper) {
 	wrapper.hr_rules_center = new JEWRulesCenter(wrapper);
@@ -186,13 +188,18 @@ class JEWRulesCenter {
 			rows.map((r) => `<tr>${r.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("") || `<tr><td colspan="${cols.length}" class="hrrc-small">${hx(empty || __("Nothing here yet."))}</td></tr>`}</tbody></table></div>`;
 	}
 
-	// list view: every row clickable (mouse + Enter) → onClick(item); optional filter box for long lists
-	list_table($el, cols, items, cells, onClick, empty, search) {
-		const $w = $(`<div class="hrrc-tablewrap"><table class="hrrc-table hrrc-listview"><thead><tr>${cols.map((c) => `<th>${hx(c)}</th>`).join("")}</tr></thead><tbody></tbody></table></div>`).appendTo($el);
+	// list view: every row clickable (mouse + Enter) → onClick(item); optional filter box for long lists;
+	// optional acts(item) → [{label, fn, disabled, danger, title}] shown as buttons in a last "Actions" column
+	list_table($el, cols, items, cells, onClick, empty, search, acts) {
+		const heads = acts ? cols.concat([__("Actions")]) : cols;
+		const $w = $(`<div class="hrrc-tablewrap"><table class="hrrc-table hrrc-listview"><thead><tr>${heads.map((c, i) => `<th${acts && i === heads.length - 1 ? ' class="hrrc-actcell"' : ""}>${hx(c)}</th>`).join("")}</tr></thead><tbody></tbody></table></div>`).appendTo($el);
 		const $tb = $w.find("tbody");
-		if (!items.length) $tb.append(`<tr><td colspan="${cols.length}" class="hrrc-small">${hx(empty || __("Nothing here yet."))}</td></tr>`);
+		if (!items.length) $tb.append(`<tr><td colspan="${heads.length}" class="hrrc-small">${hx(empty || __("Nothing here yet."))}</td></tr>`);
 		items.forEach((it) => {
-			const $tr = $(`<tr class="hrrc-click" tabindex="0">${cells(it).map((c) => `<td>${c}</td>`).join("")}</tr>`).appendTo($tb);
+			const a = acts ? acts(it) || [] : [];
+			const btns = acts ? `<td class="hrrc-actcell"><span class="hrrc-rowbtns">${a.map((x, i) => `<button class="btn btn-default btn-xs${x.danger ? " hrrc-del" : ""}" data-ra="${i}" ${x.disabled ? "disabled" : ""} title="${hx(x.title || "")}">${hx(x.label)}</button>`).join("")}</span></td>` : "";
+			const $tr = $(`<tr class="hrrc-click" tabindex="0">${cells(it).map((c) => `<td>${c}</td>`).join("")}${btns}</tr>`).appendTo($tb);
+			$tr.find("[data-ra]").on("click", (e) => { e.stopPropagation(); a[+$(e.currentTarget).attr("data-ra")].fn(it); });
 			$tr.on("click", (e) => { if (!$(e.target).closest("a,button,input").length) onClick(it); });
 			$tr.on("keydown", (e) => { if (e.key === "Enter") onClick(it); });
 		});
@@ -254,7 +261,7 @@ class JEWRulesCenter {
 		d.rules.forEach((r) => (n[r.head] = (n[r.head] || 0) + 1));
 		const items = SPECIAL_VIEWS.concat([["-"]])
 			.concat(d.heads.map((h) => [h.id, h.label, h.icon, n[h.id]]))
-			.concat([["-"], ["log", "Change log", "list"]]);
+			.concat([["-"], ["deleted", "Deleted rules", "close", (d.deleted || []).length], ["log", "Change log", "list"]]);
 		const $nav = this.$root.find(".hrrc-navlist").empty();
 		items.forEach(([id, label, icon, count]) => {
 			if (id === "-") return $nav.append('<div class="sep"></div>');
@@ -264,7 +271,7 @@ class JEWRulesCenter {
 		});
 		const $b = this.$root.find(".hrrc-body").empty();
 		if (this.q) return this.render_search($b);
-		const fn = { custom: "render_custom", policies: "render_policies", hierarchy: "render_hierarchy", overrides: "render_overrides", log: "render_log" }[this.view];
+		const fn = { custom: "render_custom", policies: "render_policies", hierarchy: "render_hierarchy", overrides: "render_overrides", log: "render_log", deleted: "render_deleted" }[this.view];
 		if (fn) return this[fn]($b);
 		this.render_head($b, d.heads.find((h) => h.id === this.view) || d.heads[0]);
 	}
@@ -279,7 +286,7 @@ class JEWRulesCenter {
 	// ------------------------------------------------------------ rule heads (list view + popup)
 	render_head($b, head) {
 		const tok = this.tok;
-		$b.append(`<h3 class="hrrc-h">${ico(head.icon)}${hx(head.label)}</h3><p class="hrrc-lead">${__("Click a rule to see its details, overrides and history, and to change it.")}</p>`);
+		$b.append(`<h3 class="hrrc-h">${ico(head.icon)}${hx(head.label)}</h3><p class="hrrc-lead">${__("Use Edit or Delete on a rule, or click it to see its details, overrides and history. New rule adds your own rule to this section.")}</p>`);
 		this.toolbar($b, [{ label: __("New rule"), icon: "plus", primary: 1, disabled: !this.data.can_edit, fn: () => this.edit_custom(null, head.id) }]);
 		this.render_rules($b, this.data.rules.filter((r) => r.head === head.id));
 		const $c = $(`<div class="hrrc-card"><div class="hrrc-eyebrow">${__("Custom rules in this section")}</div><div class="hrrc-cust hrrc-small">${__("Loading…")}</div></div>`).appendTo($b);
@@ -288,6 +295,84 @@ class JEWRulesCenter {
 			const $w = $c.find(".hrrc-cust").removeClass("hrrc-small").empty();
 			this.custom_table($w, res.message || [], __("No custom rules in this section yet. Use New rule to add one."));
 		});
+		const gone = (this.data.deleted || []).filter((x) => x.head === head.id);
+		if (gone.length) {
+			const $g = $(`<div class="hrrc-card"><div class="hrrc-eyebrow">${__("Deleted rules in this section ({0})", [gone.length])}</div></div>`).appendTo($b);
+			this.deleted_table($g, gone);
+		}
+	}
+
+	// ------------------------------------------------------------ built-in rules: Edit / Delete / Restore
+	rule_acts(r) {
+		const can = this.data.can_edit, again = () => this.load();
+		return [
+			{ label: __("Edit"), disabled: !can, fn: () => this.edit_rule(r, again) },
+			{ label: __("Delete"), danger: 1, disabled: !can, fn: () => this.delete_rule(r, again) },
+		];
+	}
+
+	edit_rule(t, after) {
+		const lvl = this.data.scope_level, allowed = !lvl || (t.levels || "").includes(LEVEL_CODE[lvl]);
+		const cur = t.kind === "check" ? cint(t.value) : t.value;
+		this.form(__("Edit rule: {0}", [t.label]), [
+			{ fieldtype: "Data", fieldname: "label", label: __("Rule name"), reqd: 1, default: t.label,
+				description: t.original_label && t.original_label !== t.label ? __("Original name: {0}", [t.original_label]) : "" },
+			{ fieldtype: "Small Text", fieldname: "help", label: __("Description"), default: t.help || "" },
+			{ fieldtype: "Section Break", label: __("Value") },
+			{ fieldtype: "HTML", options: `<div class="hrrc-dialog-kv"><div>${__("Applies to")}</div><div><b>${lvl ? hx(__(lvl) + ": " + (this.data.scope_label || "")) : __("Everyone (global value)")}</b></div>
+				<div>${__("Current value")}</div><div class="v">${hx(this.fmt(t, t.value))}</div>
+				<div>${__("Original value")}</div><div class="v">${hx(this.fmt(t, t.original_value))}</div></div>
+				${allowed ? "" : `<div class="hrrc-result warn hrrc-small">${__("This rule is set per {0}, not per {1}. Clear the scope to change the value for everyone, or use Add override. Name and description can still be changed.", [LEVEL_TEXT[t.levels || ""] || t.levels, __(lvl).toLowerCase()])}</div>`}` },
+			this.value_df(t, { label: __("New value"), default: cur, read_only: allowed ? 0 : 1 }),
+			{ fieldtype: "Date", fieldname: "effective_from", label: __("Effective from"), default: frappe.datetime.get_today(), reqd: 1,
+				description: t.head === "payroll" ? __("Payroll rule: use the 1st of a month.") : "" },
+			{ fieldtype: "Section Break" },
+			{ fieldtype: "Small Text", fieldname: "reason", label: __("Reason"), reqd: 1 },
+		], __("Save"), (v, d) => {
+			const value = v.value === undefined || v.value === null ? "" : v.value;
+			const change_value = allowed && norm(value) !== norm(cur) ? 1 : 0;
+			const label = (v.label || "").trim(), help = (v.help || "").trim();
+			if (!change_value && label === t.label && help === (t.help || "").trim()) return frappe.msgprint(__("Nothing has changed."));
+			this.run(HRRC + "edit_rule", Object.assign({ key: t.key, reason: v.reason, label, help, value, change_value, effective_from: v.effective_from }, this.scope),
+				d, __("Saved – see the Change log")).then(after);
+		});
+	}
+
+	delete_rule(t, after) {
+		const novr = t.overrides ? t.overrides.length : t.override_count || 0;
+		const src = t.original_source === "legacy" ? __("the site_config / HR Settings value") : __("the code default");
+		const note = __("<b>{0}</b> is taken off the lists. The value saved here is removed{1}, so the app goes back to the original value <b>{2}</b> ({3}).",
+			[hx(t.label), novr ? __(" and its {0} override(s) are switched off", [novr]) : "", hx(short(this.fmt(t, t.original_value), 60)), src])
+			+ (t.wired ? `<br><br>${__("This rule is used by the app, so attendance / leave / payroll follow the original value from now on.")}` : "")
+			+ `<br><br>${__("You can bring it back from Deleted rules – its value and overrides come back too.")}`;
+		this.ask_reason(__("Delete {0}?", [t.label]), __("Delete"), (reason, d) =>
+			this.run(HRRC + "delete_builtin_rule", Object.assign({ key: t.key, reason }, this.scope), d, __("Rule deleted – it is under Deleted rules"), "orange").then(after), note);
+	}
+
+	render_deleted($b) {
+		$b.append(`<h3 class="hrrc-h">${ico("close")}${__("Deleted rules")}</h3><p class="hrrc-lead">${__("Built-in rules taken off the lists. While a rule is deleted the app uses its original value. Restore brings the rule back with the value and overrides it had.")}</p>`);
+		this.deleted_table($('<div class="hrrc-card"></div>').appendTo($b), this.data.deleted || [], true);
+	}
+
+	deleted_table($el, rows, search) {
+		return this.list_table($el, [__("Rule"), __("Section"), __("App uses now"), __("Deleted"), __("Reason")], rows, (x) => [
+			`<div class="hrrc-rl">${hx(x.label)}</div>${x.label !== x.original_label ? `<div class="hrrc-small">${hx(x.original_label)}</div>` : ""}`,
+			`<span class="hrrc-small">${hx(this.head_label(x.head) + " → " + x.sub)}</span>`,
+			`<span class="hrrc-data">${hx(short(this.fmt(x, x.global_value), 40))}</span>`,
+			`<span class="hrrc-small">${hx(x.deleted_on ? frappe.datetime.str_to_user(x.deleted_on) : "")}<br>${hx(x.deleted_by_name || x.deleted_by || "")}</span>`,
+			`<span class="hrrc-small">${hx(short(x.reason, 80))}</span>`,
+		], (x) => this.restore_rule(x), __("No deleted rules."), search, (x) => [{ label: __("Restore"), disabled: !this.data.can_edit, fn: () => this.restore_rule(x) }]);
+	}
+
+	restore_rule(x) {
+		if (!this.data.can_edit) return;
+		const back = [];
+		if (x.had_saved) back.push(__("value {0}", [hx(short(String(x.saved_value), 60))]));
+		if ((x.override_names || []).length) back.push(__("{0} override(s)", [x.override_names.length]));
+		this.ask_reason(__("Restore {0}?", [x.label]), __("Restore"), (reason, d) =>
+			this.run(HRRC + "restore_builtin_rule", Object.assign({ key: x.key, reason }, this.scope), d, __("Rule restored")).then(() => this.load()),
+			back.length ? __("<b>{0}</b> comes back to its section with its {1}.", [hx(x.label), back.join(" + ")])
+				: __("<b>{0}</b> comes back to its section with its original value.", [hx(x.label)]));
 	}
 
 	render_rules($b, list, with_head) {
@@ -296,7 +381,7 @@ class JEWRulesCenter {
 		subs.forEach((k) => {
 			const $c = $(`<div class="hrrc-card"><div class="hrrc-eyebrow">${hx(k)}</div></div>`).appendTo($b);
 			this.list_table($c, [__("Rule"), __("Value"), __("Source"), __("Used by app"), __("Overrides")],
-				list.filter((r) => keyOf(r) === k), (r) => this.rule_cells(r), (r) => this.open_rule(r.key));
+				list.filter((r) => keyOf(r) === k), (r) => this.rule_cells(r), (r) => this.open_rule(r.key), undefined, false, (r) => this.rule_acts(r));
 		});
 		if (!list.length) $b.append(`<div class="hrrc-card hrrc-small">${__("No rule matches.")}</div>`);
 	}
@@ -343,6 +428,7 @@ class JEWRulesCenter {
 				</div>
 				${this.kv([
 					[__("Key"), `<span class="hrrc-mono">${hx(t.key)}</span>`],
+					...(t.renamed ? [[__("Original name"), hx(t.original_label)], [__("Original description"), `<span class="hrrc-small">${hx(t.original_help || "—")}</span>`]] : []),
 					[__("Section"), hx(t.head_label + " → " + t.sub)],
 					[__("Code location"), `<span class="hrrc-tag code">${hx(t.code || "—")}</span>`],
 					[__("Kind"), hx(t.kind) + (t.options ? ` · <span class="hrrc-small">${hx(t.options.join(" / "))}</span>` : "")],
@@ -357,11 +443,12 @@ class JEWRulesCenter {
 				<div class="hrrc-eyebrow hrrc-sec">${__("Last 10 changes")}</div>
 				${this.mini_table([__("When"), __("Applies to"), __("Old → new"), __("Reason"), __("By")], lrows, __("No changes logged yet."))}`;
 			const d = this.popup(t.label, html, [
-				{ label: __("Edit value"), primary: 1, disabled: !can || !t.level_allowed, fn: () => this.edit_value(t, reopen) },
+				{ label: __("Edit rule"), primary: 1, disabled: !can, fn: () => this.edit_rule(t, reopen) },
 				{ label: __("Add override"), disabled: !can || !t.levels, fn: () => this.override_dialog(t, null, reopen),
 					title: t.levels ? "" : __("This rule can only be set for everyone") },
 				{ label: __("Reset to original"), disabled: !can || !t.saved_in_settings, fn: () => this.reset_rule(t, reopen),
 					title: t.saved_in_settings ? "" : __("The global value is already the original one") },
+				{ label: __("Delete rule"), disabled: !can, fn: () => this.delete_rule(t, () => { d.hide(); this.load(); }) },
 			]);
 			d.$wrapper.find("[data-oe]").on("click", (e) => this.override_dialog(t, t.overrides[+$(e.currentTarget).attr("data-oe")], reopen));
 			d.$wrapper.find("[data-od]").on("click", (e) => this.delete_override(t.overrides[+$(e.currentTarget).attr("data-od")], reopen));
@@ -451,7 +538,10 @@ class JEWRulesCenter {
 				hx(__(o.level)), hx(o.target_label), `${hx(o.rule_label)}<div class="hrrc-small">${hx(o.head)}</div>`,
 				`<span class="hrrc-data">${hx(short(this.fmt(this.rule_by_key(o.rule_key), o.value), 40))}</span>`,
 				`<span class="hrrc-mono">${hx(o.from_date)}${o.to_date ? " → " + hx(o.to_date) : ""}</span>`, `<span class="hrrc-small">${hx(short(o.reason, 80))}</span>`,
-			], (o) => this.open_override(o), __("No overrides yet."), true);
+			], (o) => this.open_override(o), __("No overrides yet."), true, (o) => [
+				{ label: __("Edit"), disabled: !this.data.can_edit, fn: () => this.override_dialog(this.rule_by_key(o.rule_key) || { key: o.rule_key, label: o.rule_label, kind: "text", levels: "CPE" }, o, () => this.load()) },
+				{ label: __("Delete"), danger: 1, disabled: !this.data.can_edit, fn: () => this.delete_override(o, () => this.load()) },
+			]);
 		});
 	}
 
@@ -499,7 +589,10 @@ class JEWRulesCenter {
 			`<span class="hrrc-small">${hx(this.custom_scope(r))}</span>`,
 			this.mode_tag(r.mode),
 			hx(r.head ? this.head_label(r.head) : "—"),
-		], (r) => this.open_custom(r), empty, search);
+		], (r) => this.open_custom(r), empty, search, (r) => [
+			{ label: __("Edit"), disabled: !this.data.can_edit, fn: () => this.edit_custom(r) },
+			{ label: __("Delete"), danger: 1, disabled: !this.data.can_edit, fn: () => this.delete_custom(r, null) },
+		]);
 	}
 
 	runs_table($el, rows, empty, search) {
@@ -613,7 +706,7 @@ class JEWRulesCenter {
 	delete_custom(r, pop) {
 		this.ask_reason(__("Delete {0}?", [r.rule_name]), __("Delete"), (reason, d) =>
 			this.run(HRRC_RB + "delete_rule", { name: r.name, reason }, d, __("Rule deleted – see the Change log"), "orange").then(() => {
-				pop.hide();
+				if (pop) pop.hide();
 				this.render();
 			}), __("The custom rule is deleted for good. Its last version is kept in the Change log."));
 	}
@@ -808,7 +901,10 @@ class JEWRulesCenter {
 				`<span class="hrrc-mono">${hx(p.late_coming_grace_minutes)} / ${hx(p.early_going_grace_minutes)} min</span>`,
 				`<span class="hrrc-data">${hx(p.employees)}</span>`,
 				p.is_active ? `<span class="hrrc-tag ok">${__("Yes")}</span>` : `<span class="hrrc-tag">${__("No")}</span>`,
-			], (p) => this.open_policy(p.name), __("No shift policies yet."), true);
+			], (p) => this.open_policy(p.name), __("No shift policies yet."), true, (p) => [
+				{ label: __("Edit"), disabled: !this.data.can_edit, fn: () => frappe.call({ method: HRRC + "get_policy", args: { name: p.name } }).then((res) => this.edit_policy(res.message)) },
+				{ label: __("Delete"), danger: 1, disabled: !this.data.can_edit, fn: () => this.delete_policy(p, null) },
+			]);
 		});
 	}
 
@@ -866,7 +962,7 @@ class JEWRulesCenter {
 	delete_policy(p, pop) {
 		this.ask_reason(__("Delete policy {0}?", [p.shift_name]), __("Delete"), (reason, d) =>
 			this.run(HRRC + "delete_policy", { name: p.name, reason }, d, __("Policy deleted – see the Change log"), "orange").then(() => {
-				pop.hide();
+				if (pop) pop.hide();
 				this.render();
 			}), __("The policy is deleted for good. This is refused while any active employee has this shift as default shift."));
 	}

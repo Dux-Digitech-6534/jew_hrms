@@ -55,6 +55,52 @@ def _shown(rule, value):
 	return value
 
 
+# ---------------------------------------------------------------- built-in rule edits: name / description shown here, deleted (hidden) rules
+# Stored as one JSON in tabDefaultValue under its own parent (not a site-wide default, so it is not sent to every user at boot):
+# {rule_key: {"label": .., "help": .., "deleted": 1, "deleted_on": .., "deleted_by": .., "delete_reason": .., "had_saved": 0/1,
+#             "saved_value": .., "overrides": [JEW Rule Override names switched off by the delete]}}
+
+META_PARENT = "__jew_hr_rules_meta"
+META_KEY = "rules_meta"
+
+
+def _meta():
+	v = frappe.db.sql("select defvalue from `tabDefaultValue` where parent=%s and defkey=%s order by creation desc limit 1", (META_PARENT, META_KEY))
+	try:
+		m = json.loads(v[0][0]) if v and v[0][0] else {}
+		return m if isinstance(m, dict) else {}
+	except Exception:
+		return {}
+
+
+def _save_meta(m):
+	m = {k: v for k, v in m.items() if v}
+	frappe.defaults.set_default(META_KEY, json.dumps(m, ensure_ascii=False, default=str), META_PARENT)
+
+
+def _label(r, m=None):
+	m = m if m is not None else (_meta().get(r.key) or {})
+	return m.get("label") or r.label
+
+
+def _help(r, m=None):
+	m = m if m is not None else (_meta().get(r.key) or {})
+	return m["help"] if "help" in m else (r.help or "")
+
+
+def _original(r):
+	"""The value the app uses when nothing is saved in the Rules Center: legacy site_config / HR Settings value, else the code default."""
+	lv = rules.legacy_value(r)
+	if lv not in (None, ""):
+		return rules.cast(r, lv), "legacy"
+	return rules.cast(r, r.default), "default"
+
+
+def _not_deleted(key):
+	if (_meta().get(key) or {}).get("deleted"):
+		frappe.throw(_("This rule is deleted. Restore it from Deleted rules first."))
+
+
 # ---------------------------------------------------------------- scope pickers
 
 @frappe.whitelist()
@@ -104,13 +150,24 @@ def get_center(company=None, project=None, employee=None):
 	if frappe.db.table_exists("JEW Rule Override"):
 		for r in frappe.db.sql("select rule_key, count(*) n from `tabJEW Rule Override` where is_active=1 group by rule_key", as_dict=True):
 			counts[r.rule_key] = r.n
-	out = []
+	out, deleted, meta = [], [], _meta()
 	for key, r in REGISTRY.items():
-		value, src, o_level, o_target = rules.get(key, employee=employee, company=company, project=project, with_source=True)
+		m = meta.get(key) or {}
 		gval, gsrc = rules.global_value(key, with_source=True)
+		ov, osrc = _original(r)
+		if m.get("deleted"):
+			deleted.append({"key": key, "head": r.head, "sub": r.sub, "label": _label(r, m), "original_label": r.label, "kind": r.kind,
+				"deleted_on": m.get("deleted_on"), "deleted_by": m.get("deleted_by"), "reason": m.get("delete_reason") or "",
+				"deleted_by_name": frappe.utils.get_fullname(m.get("deleted_by")) if m.get("deleted_by") else "",
+				"had_saved": cint(m.get("had_saved")), "saved_value": m.get("saved_value"), "override_names": m.get("overrides") or [],
+				"global_value": _shown(r, gval), "global_source": gsrc, "original_value": _shown(r, ov), "wired": key in WIRED})
+			continue
+		value, src, o_level, o_target = rules.get(key, employee=employee, company=company, project=project, with_source=True)
 		o_row = rules.find_override(key, o_level, o_target) if o_level else None
 		out.append({
-			"key": key, "head": r.head, "sub": r.sub, "label": r.label, "help": r.help, "kind": r.kind,
+			"original_value": _shown(r, ov), "original_source": osrc, "original_label": r.label, "original_help": r.help or "",
+			"renamed": bool(m.get("label") or "help" in m),
+			"key": key, "head": r.head, "sub": r.sub, "label": _label(r, m), "help": _help(r, m), "kind": r.kind,
 			"options": r.options, "levels": r.levels, "decision": r.decision, "code": r.source, "legacy": r.legacy,
 			"default": _shown(r, rules.cast(r, r.default)), "value": _shown(r, value), "source": src,
 			"source_label": SOURCE_LABEL.get(src, src), "override_level": o_level,
@@ -119,7 +176,7 @@ def get_center(company=None, project=None, employee=None):
 			"global_value": _shown(r, gval), "global_source": gsrc, "override_count": counts.get(key, 0),
 			"wired": key in WIRED,
 		})
-	return {"heads": HEADS, "rules": out, "can_edit": _can_edit(), "scope_level": level,
+	return {"heads": HEADS, "rules": out, "deleted": deleted, "can_edit": _can_edit(), "scope_level": level,
 	        "live": bool(frappe.conf.get("jew_hr_rules_live")), "wired_count": len(WIRED),
 	        "scope_target": target, "scope_label": _target_label(level, target)}
 
@@ -131,6 +188,7 @@ def save_rule(key, value, reason, effective_from=None, company=None, project=Non
 		frappe.throw(_("Unknown rule"))
 	if not (reason or "").strip():
 		frappe.throw(_("A reason is required"))
+	_not_deleted(key)
 	if project == "(none)":
 		project = None
 	r = REGISTRY[key]
@@ -228,8 +286,12 @@ def get_rule_detail(key, company=None, project=None, employee=None):
 		for o in overrides:
 			o.target = o.get(rules.LEVEL_FIELD[o.level])
 			o.target_label = o.employee_name if o.level == "Employee" and o.employee_name else _target_label(o.level, o.target)
+	m = _meta().get(key) or {}
+	ov, osrc = _original(r)
 	return {
-		"key": key, "head": r.head, "head_label": _head_label(r), "sub": r.sub, "label": r.label, "help": r.help, "kind": r.kind,
+		"original_value": _shown(r, ov), "original_source": osrc, "original_label": r.label, "original_help": r.help or "",
+		"renamed": bool(m.get("label") or "help" in m), "deleted": cint(m.get("deleted")),
+		"key": key, "head": r.head, "head_label": _head_label(r), "sub": r.sub, "label": _label(r, m), "help": _help(r, m), "kind": r.kind,
 		"options": r.options, "levels": r.levels, "decision": r.decision, "code": r.source, "legacy": r.legacy,
 		"legacy_value": _shown(r, rules.cast(r, lv)) if lv not in (None, "") else "",
 		"default": _shown(r, rules.cast(r, r.default)), "value": _shown(r, value), "source": src,
@@ -275,6 +337,7 @@ def save_override(data, reason):
 	reason = _need_reason(reason)
 	d = frappe.parse_json(data) or {}
 	r = _rule(d.get("rule_key"))
+	_not_deleted(r.key)
 	level = d.get("level")
 	if level not in rules.LEVEL_FIELD:
 		frappe.throw(_("Choose the level: Company, Project or Employee"))
@@ -346,6 +409,109 @@ def get_change_log(key=None, limit=200):
 	return frappe.get_all("JEW Rules Change Log", filters={"rule_key": key} if key else {},
 		fields=["name", "creation", "owner", "rule_key", "rule_label", "head", "sub_head", "scope", "old_value", "new_value", "effective_from", "reason"],
 		order_by="creation desc", limit=int(limit))
+
+
+# ---------------------------------------------------------------- built-in rules: edit (name, description, value), delete, restore
+
+@frappe.whitelist(methods=["POST"])
+def edit_rule(key, reason, label=None, help=None, value=None, change_value=0, effective_from=None, company=None, project=None, employee=None):
+	"""Edit a built-in rule in one go: the name / description shown in the Rules Center and (change_value=1) its value for the
+	selected scope. The value goes through save_rule (same checks and log); the name / description change is logged too."""
+	_check(edit=True)
+	reason = _need_reason(reason)
+	r = _rule(key)
+	_not_deleted(key)
+	changed = False
+	if cint(change_value):
+		save_rule(key, value, reason, effective_from, company, project, employee)
+		changed = True
+	meta = _meta()
+	m = dict(meta.get(key) or {})
+	old_label, old_help = _label(r, m), _help(r, m)
+	new_label = (label or "").strip() or r.label
+	new_help = (help or "").strip() if help is not None else old_help
+	if len(new_label) > 140:
+		frappe.throw(_("Rule name: keep it under 140 characters"))
+	if new_label != old_label or new_help != old_help:
+		m.pop("label", None)
+		m.pop("help", None)
+		if new_label != r.label:
+			m["label"] = new_label
+		if new_help != (r.help or ""):
+			m["help"] = new_help
+		meta[key] = m
+		_save_meta(meta)
+		_log_entry(key, new_label, _head_label(r), r.sub, "Rule name / description",
+			f"{old_label} | {old_help or '—'}", f"{new_label} | {new_help or '—'}", reason)
+		changed = True
+	if not changed:
+		frappe.throw(_("Nothing has changed."))
+	return get_center(company, project, employee)
+
+
+@frappe.whitelist(methods=["POST"])
+def delete_builtin_rule(key, reason, company=None, project=None, employee=None):
+	"""'Delete' a built-in rule: the code still needs the rule, so it cannot really go. It is taken off the lists, its value saved
+	here is removed and its active overrides are switched off, so the app uses the original value (site_config / code default).
+	Everything removed is remembered, and restore_builtin_rule puts it back."""
+	_check(edit=True)
+	reason = _need_reason(reason)
+	r = _rule(key)
+	meta = _meta()
+	m = dict(meta.get(key) or {})
+	if m.get("deleted"):
+		frappe.throw(_("{0} is already deleted").format(_label(r, m)))
+	old_global = rules.global_value(key)
+	s = frappe.get_doc("JEW HRMS Settings")
+	row = next((x for x in s.rule_values if x.rule_key == key), None)
+	if row:
+		saved = row.value
+		s.set("rule_values", [x for x in s.rule_values if x.rule_key != key])
+		s.save()
+	ovr = frappe.get_all("JEW Rule Override", filters={"rule_key": key, "is_active": 1}, pluck="name") if frappe.db.table_exists("JEW Rule Override") else []
+	for n in ovr:
+		frappe.db.set_value("JEW Rule Override", n, "is_active", 0)
+	rules.clear_cache()
+	new, src = rules.global_value(key, with_source=True)
+	m.update({"deleted": 1, "deleted_on": frappe.utils.now(), "deleted_by": frappe.session.user, "delete_reason": reason,
+		"had_saved": 1 if row else 0, "saved_value": saved if row else None, "overrides": ovr})
+	meta[key] = m
+	_save_meta(meta)
+	_log_entry(key, _label(r, m), _head_label(r), r.sub, "Everyone",
+		f"{_shown(r, old_global)}" + (f" + {len(ovr)} override(s)" if ovr else ""),
+		f"(rule deleted) app uses the original value {_shown(r, new)} [{SOURCE_LABEL.get(src, src)}]", reason)
+	return get_center(company, project, employee)
+
+
+@frappe.whitelist(methods=["POST"])
+def restore_builtin_rule(key, reason, company=None, project=None, employee=None):
+	"""Bring a deleted built-in rule back with the value and overrides it had when it was deleted."""
+	_check(edit=True)
+	reason = _need_reason(reason)
+	r = _rule(key)
+	meta = _meta()
+	m = dict(meta.get(key) or {})
+	if not m.get("deleted"):
+		frappe.throw(_("{0} is not deleted").format(_label(r, m)))
+	if cint(m.get("had_saved")) and m.get("saved_value") is not None:
+		s = frappe.get_doc("JEW HRMS Settings")
+		if not any(x.rule_key == key for x in s.rule_values):
+			s.append("rule_values", {"rule_key": key, "value": m.get("saved_value")})
+			s.save()
+	back = 0
+	for n in m.get("overrides") or []:
+		if frappe.db.exists("JEW Rule Override", n):
+			frappe.db.set_value("JEW Rule Override", n, "is_active", 1)
+			back += 1
+	rules.clear_cache()
+	for k in ("deleted", "deleted_on", "deleted_by", "delete_reason", "had_saved", "saved_value", "overrides"):
+		m.pop(k, None)
+	meta[key] = m
+	_save_meta(meta)
+	new = rules.global_value(key)
+	_log_entry(key, _label(r, m), _head_label(r), r.sub, "Everyone", "(deleted)",
+		f"(rule restored) {_shown(r, new)}" + (f" + {back} override(s)" if back else ""), reason)
+	return get_center(company, project, employee)
 
 
 # ---------------------------------------------------------------- shift policies

@@ -247,6 +247,14 @@
 .hrrc-pop .hrrc-popbody .btn:disabled { opacity: .45; box-shadow: none; cursor: not-allowed; }
 .hrrc-pop .hrrc-popbody .btn-xs { padding: 3px 10px; font-size: 11.5px; }
 .hrrc-rowbtns { display: inline-flex; gap: 4px; white-space: nowrap; }
+/* Actions column (Edit / Delete / Restore on every row) */
+.hrrc-listview th.hrrc-actcell, .hrrc-listview td.hrrc-actcell { width: 1%; white-space: nowrap; text-align: right; }
+.hrrc-listview .hrrc-rowbtns .btn { font-family: var(--font-ui); font-weight: 500; border-radius: 999px; padding: 3px 11px; font-size: 11.5px;
+	background: var(--surface-1); border: 1px solid var(--hairline-2); color: var(--fg-1); transition: all .2s var(--spring); }
+.hrrc-listview .hrrc-rowbtns .btn:hover:not(:disabled) { border-color: var(--iris); color: var(--iris); }
+.hrrc-listview .hrrc-rowbtns .btn.hrrc-del { color: var(--err); }
+.hrrc-listview .hrrc-rowbtns .btn.hrrc-del:hover:not(:disabled) { border-color: var(--err); background: var(--err-bg); color: var(--err); }
+.hrrc-listview .hrrc-rowbtns .btn:disabled { opacity: .45; cursor: not-allowed; }
 .hrrc-sec { margin: 18px 0 8px; }
 .hrrc-popstats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 10px 0 16px; }
 .hrrc-stat { border: 1px solid var(--hairline); border-radius: 12px; padding: 10px 12px; background: var(--meta-bg); min-width: 0; }
