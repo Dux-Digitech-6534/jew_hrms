@@ -6,10 +6,11 @@ import { DICT_1 } from "./i18n-dict-1";
 import { DICT_2 } from "./i18n-dict-2";
 import { DICT_3 } from "./i18n-dict-3";
 import { DICT_4 } from "./i18n-dict-4";
+import { DICT_5 } from "./i18n-dict-5";
 
 export type Lang = "en" | "hi" | "hing";
 const STORE_KEY = "jew-lang";
-const ALL: Array<[string, string, string]> = [...DICT_1, ...DICT_2, ...DICT_3, ...DICT_4];
+const ALL: Array<[string, string, string]> = [...DICT_1, ...DICT_2, ...DICT_3, ...DICT_4, ...DICT_5];
 const clean = (s: string) => s.replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
 
 const HI = new Map<string, string>(), HING = new Map<string, string>(), HI_L = new Map<string, string>(), HING_L = new Map<string, string>();
@@ -33,7 +34,39 @@ const DAYS: Record<string, [string, string]> = {
 const DATE_WORDS = new RegExp("^(?:(?:" + Object.keys(DAYS).join("|") + ")\\.?,? )?(?:\\d{1,2} )?(?:" + Object.keys(MONTHS).join("|") + ")\\.?,?(?: \\d{1,2})?(?:,? \\d{4})?$", "i");
 
 type Pat = { re: RegExp; hi: (m: RegExpMatchArray) => string; hing: (m: RegExpMatchArray) => string };
+// attendance issue / status words inside server notifications: [हिंदी, Hinglish]
+const ISSUE: Record<string, [string, string]> = {
+  "Late Arrival": ["देर से पहुँचना", "Late Arrival"], "Short Hours": ["कम घंटे", "Short Hours"], "Early Going": ["जल्दी जाना", "Early Going"],
+  "Late Coming": ["देर से आना", "Late Coming"], "Missing Mark Out": ["मार्क आउट नहीं", "Missing Mark Out"], "Missing Mark In": ["मार्क इन नहीं", "Missing Mark In"],
+  "Late Coming Check-in": ["देर से चेक-इन", "Late Coming Check-in"],
+};
+const STATE: Record<string, [string, string]> = {
+  "Approved as Present": ["उपस्थित के रूप में मंज़ूर", "Present maan ke approve"], "Rejected": ["अस्वीकार", "Reject"], "Approved": ["मंज़ूर", "Approve"],
+  "Approved as Check-Out": ["चेक-आउट के रूप में मंज़ूर", "Check-Out maan ke approve"], "Checked In": ["चेक-इन माना गया", "Check-In maana gaya"],
+  "Marked Half Day": ["हाफ़ डे लगा", "Half Day laga"], "Marked Late Coming": ["देर से आना दर्ज", "Late Coming mark hua"],
+};
+const iw = (w: string, l: 0 | 1) => (ISSUE[w] ? ISSUE[w][l] : w);
+const sw = (w: string, l: 0 | 1) => (STATE[w] ? STATE[w][l] : w);
+const ISS = "(Late Arrival|Short Hours|Early Going|Late Coming Check-in|Late Coming|Missing Mark Out|Missing Mark In)";
+
 const PATTERNS: Pat[] = [
+  { re: /^Your phone date \/ time is wrong by (\d+) minutes\. .*$/, hi: (m) => `आपके फ़ोन की तारीख / समय ${m[1]} मिनट गलत है। फ़ोन की Settings में 'Automatic date & time' चालू करें, फिर हाज़िरी लगाएँ।`, hing: (m) => `Aapke phone ki date / time ${m[1]} min galat hai. Phone Settings me 'Automatic date & time' ON karein, phir attendance lagayein.` },
+  { re: /^Fake \/ mock GPS location found \((.+)\)\. .*$/, hi: (m) => `नकली (मॉक) GPS लोकेशन मिली (${m[1]})। कोई भी फ़ेक-लोकेशन ऐप बंद करें, फ़ोन के Developer options में 'Mock location app' हटाएँ, लोकेशन चालू रखें, फिर हाज़िरी लगाएँ।`, hing: (m) => `Fake (mock) GPS location mili (${m[1]}). Koi bhi fake-location app band karein, phone ke Developer options me 'Mock location app' hatayein, Location ON rakhein, phir attendance lagayein.` },
+  { re: /^This phone is already used for attendance by (.+)\. One phone can mark attendance for only one employee\. .*$/, hi: (m) => `यह फ़ोन पहले से ${m[1]} की हाज़िरी के लिए इस्तेमाल हो रहा है। एक फ़ोन से सिर्फ़ एक कर्मचारी की हाज़िरी लग सकती है। अपना फ़ोन इस्तेमाल करें या HR से संपर्क करें।`, hing: (m) => `Ye phone pehle se ${m[1]} ki attendance ke liye use ho raha hai. Ek phone se sirf ek employee ki attendance lag sakti hai. Apna phone use karein ya HR se contact karein.` },
+  { re: /^(.+) tried Mark (In|Out) at (\S+) with a fake GPS location\. The punch was refused\.$/, hi: (m) => `${m[1]} ने ${m[3]} बजे नकली GPS लोकेशन से मार्क ${m[2] === "In" ? "इन" : "आउट"} करने की कोशिश की। हाज़िरी नहीं लगने दी गई।`, hing: (m) => `${m[1]} ne ${m[3]} baje fake GPS location se Mark ${m[2]} karne ki koshish ki. Punch block kar diya gaya.` },
+  { re: /^(.+) tried Mark (In|Out) at (\S+) on a phone already used by (.+)\. The punch was refused\.$/, hi: (m) => `${m[1]} ने ${m[3]} बजे ऐसे फ़ोन से मार्क ${m[2] === "In" ? "इन" : "आउट"} करने की कोशिश की जो ${m[4]} इस्तेमाल करते हैं। हाज़िरी नहीं लगने दी गई।`, hing: (m) => `${m[1]} ne ${m[3]} baje ${m[4]} ke phone se Mark ${m[2]} karne ki koshish ki. Punch block kar diya gaya.` },
+  { re: new RegExp("^" + ISS + " needs HR review\\.$"), hi: (m) => `${iw(m[1], 0)} — HR की जाँच बाकी है।`, hing: (m) => `${m[1]} — HR review baaki hai.` },
+  { re: new RegExp("^" + ISS + ": (Approved as Present|Rejected|Approved as Check-Out|Checked In|Marked Half Day|Marked Late Coming|Approved)$"), hi: (m) => `${iw(m[1], 0)}: ${sw(m[2], 0)}`, hing: (m) => `${m[1]}: ${sw(m[2], 1)}` },
+  { re: /^(.+) leave is pending approval\.$/, hi: (m) => `${m[1]} — मंज़ूरी बाकी है।`, hing: (m) => `${m[1]} — approval baaki hai.` },
+  { re: /^(Late Coming|Early Going) on (\S+) pending your Department Head's review\.$/, hi: (m) => `${iw(m[1], 0)} (${m[2]}) — आपके डिपार्टमेंट हेड की जाँच बाकी है।`, hing: (m) => `${m[1]} (${m[2]}) — aapke Dept Head ka review baaki hai.` },
+  { re: /^(Late Coming|Early Going) on (\S+): approved by Department Head, pending HR\.$/, hi: (m) => `${iw(m[1], 0)} (${m[2]}): डिपार्टमेंट हेड ने मंज़ूर किया, HR की मंज़ूरी बाकी।`, hing: (m) => `${m[1]} (${m[2]}): Dept Head ne approve kiya, HR approval baaki.` },
+  { re: /^(Late Coming|Early Going) on (\S+): (Approved|Rejected)$/, hi: (m) => `${iw(m[1], 0)} (${m[2]}): ${sw(m[3], 0)}`, hing: (m) => `${m[1]} (${m[2]}): ${sw(m[3], 1)}` },
+  { re: /^On Duty from (\S+) to (\S+) pending (Department Head|approver) review\.$/, hi: (m) => `ऑन ड्यूटी ${m[1]} से ${m[2]} — ${m[3] === "approver" ? "अप्रूवर" : "डिपार्टमेंट हेड"} की जाँच बाकी है।`, hing: (m) => `On Duty ${m[1]} se ${m[2]} — ${m[3] === "approver" ? "approver" : "Dept Head"} ka review baaki hai.` },
+  { re: /^On Duty (\S+) to (\S+): Department Head approved; pending final approval\.$/, hi: (m) => `ऑन ड्यूटी ${m[1]} से ${m[2]}: डिपार्टमेंट हेड ने मंज़ूर किया, अंतिम मंज़ूरी बाकी।`, hing: (m) => `On Duty ${m[1]} se ${m[2]}: Dept Head ne approve kiya, final approval baaki.` },
+  { re: /^On Duty (\S+) to (\S+): (Approved|Rejected)$/, hi: (m) => `ऑन ड्यूटी ${m[1]} से ${m[2]}: ${sw(m[3], 0)}`, hing: (m) => `On Duty ${m[1]} se ${m[2]}: ${sw(m[3], 1)}` },
+  { re: /^(.+) applied for (.+) \((.+)\) — pending your (HR|MD|Department Head) approval\.$/, hi: (m) => `${m[1]} ने ${m[2]} (${m[3]}) के लिए आवेदन किया — आपकी (${m[4]}) मंज़ूरी बाकी है।`, hing: (m) => `${m[1]} ne ${m[2]} (${m[3]}) apply ki — aapka (${m[4]}) approval baaki hai.` },
+  { re: /^Leave approved by HR \(final\): (.+)$/, hi: (m) => `HR ने छुट्टी अंतिम रूप से मंज़ूर की: ${m[1]}`, hing: (m) => `HR ne leave final approve ki: ${m[1]}` },
+  { re: /^Leave approved by MD: (.+)$/, hi: (m) => `MD ने छुट्टी मंज़ूर की: ${m[1]}`, hing: (m) => `MD ne leave approve ki: ${m[1]}` },
   { re: /^(\d+) days? left$/, hi: (m) => `${m[1]} दिन बाकी`, hing: (m) => `${m[1]} din baaki` },
   { re: /^Max (\d+) days at a time$/, hi: (m) => `एक बार में अधिकतम ${m[1]} दिन`, hing: (m) => `Ek baar me max ${m[1]} din` },
   { re: /^Balance: (.+) days? remaining\.$/, hi: (m) => `बैलेंस: ${m[1]} दिन बाकी।`, hing: (m) => `Balance: ${m[1]} din baaki.` },
@@ -84,7 +117,11 @@ export const translateText = (lang: Lang, raw: string): string | null => {
 // ------------------------------------------------------------------------------------------------ language state
 let current: Lang = "en";
 const listeners = new Set<(l: Lang) => void>();
-try { const s = localStorage.getItem(STORE_KEY); if (s === "hi" || s === "hing" || s === "en") current = s; } catch { /* storage blocked: stay English */ }
+try {
+  const s = localStorage.getItem(STORE_KEY);
+  if (s === "hi" || s === "hing" || s === "en") current = s;
+  else if (/^hi\b/i.test(String((navigator.languages && navigator.languages[0]) || navigator.language || ""))) current = "hi";
+} catch { /* storage blocked: stay English */ }
 export const getLang = (): Lang => current;
 export const subscribeLang = (fn: (l: Lang) => void) => { listeners.add(fn); return () => { listeners.delete(fn); }; };
 

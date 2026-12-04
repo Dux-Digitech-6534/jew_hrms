@@ -87,6 +87,11 @@ function capacitorPlugin(name: string) {
   return (window as any).Capacitor?.Plugins?.[name];
 }
 
+// After every Mark In / Mark Out the whole app reloads (camera, photo, screen state and session are fresh), so the next
+// punch on this phone always starts from a clean screen.
+function reloadAfterPunch() {
+  window.setTimeout(() => { try { window.location.reload(); } catch { /* ignore */ } }, 2500);
+}
 // Install ID of this app / browser (kept in localStorage). It is sent with every punch so HR can see which
 // phone a punch came from (Punch audit page). It identifies the install, nothing about the person.
 function getDeviceId(): string {
@@ -1318,6 +1323,7 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
       flash("Attendance", result.message || toastText(result.code));
       closeVerify();
       void Promise.resolve(onMarked?.()).catch(() => { /* non-fatal - status refreshes when the tab reopens */ });
+      reloadAfterPunch();
     } catch (error) {
       setFaceStatus(cleanErrorMessage(error));
       // The server may have recorded the punch before the error came back (e.g. a step
@@ -1349,6 +1355,7 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
         try { await onMarked?.(); } catch { /* non-fatal */ }
         flash("Attendance", doneMsg);
         closeVerify();
+        reloadAfterPunch();
       } else {
         flash("Attendance failed", cleanErrorMessage(error));
       }

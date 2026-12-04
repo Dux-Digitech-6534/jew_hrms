@@ -179,7 +179,7 @@ def _attendance_logger():
 # (latitude, longitude, GPS accuracy, nearest site, distance) and why.
 PUNCH_REJECT_STAGES = {"geofence_failed", "location_not_assigned", "face_template_missing", "face_verification_failed",
 	"face_image_missing", "liveness_failed", "attendance_sequence_blocked", "inactive_employee", "employee_resolution_failed",
-	"duplicate_checkin_blocked", "phone_time_mismatch", "mock_gps_blocked"}
+	"duplicate_checkin_blocked", "phone_time_mismatch", "mock_gps_blocked", "shared_device_blocked"}
 # Mark In / Mark Out is refused when the phone clock differs from the server clock by more than this many seconds
 # (phone date / time set by hand to hide coming late or leaving early).
 PHONE_TIME_MAX_DIFF_SECONDS = 300
@@ -505,6 +505,9 @@ def _mock_gps_reason(employee, latitude, longitude, accuracy):
 		lat, lng = flt(latitude), flt(longitude)
 		if not lat or not lng or accuracy in (None, ""):
 			return None
+		hard = flt(_hr_rule("a.mock_hard", 1, employee))
+		if hard > 0 and 0 < flt(accuracy) <= hard:
+			return "GPS accuracy {0} m".format(round(flt(accuracy), 2))
 		if flt(accuracy) > flt(_hr_rule("a.mock_acc", 3, employee) or 3):
 			return None
 		hit = frappe.db.sql(
@@ -515,6 +518,44 @@ def _mock_gps_reason(employee, latitude, longitude, accuracy):
 	except Exception:
 		frappe.log_error(title="JEW HRMS mock GPS check failed", message=traceback.format_exc())
 		return None
+
+
+def _device_other_employee(employee, device_id):
+	"""The latest OTHER employee who punched from this app device id within "mark.device_days" days, or None."""
+	try:
+		days = cint(_hr_rule("mark.device_days", 30, employee))
+		import re as _re_mod
+		dev = _re_mod.sub(r"[^A-Za-z0-9_-]", "", str(device_id or ""))[:64]
+		if days <= 0 or not dev or not frappe.db.table_exists("JEW Punch Audit"):
+			return None
+		r = frappe.db.sql(
+			"""select employee, employee_name from `tabJEW Punch Audit` where device_id = %s and employee != %s and punch_time >= %s
+			order by punch_time desc limit 1""", (dev, employee, add_days(today(), -days)), as_dict=True)
+		return r[0] if r else None
+	except Exception:
+		frappe.log_error(title="JEW HRMS shared device check failed", message=traceback.format_exc())
+		return None
+
+
+def _alert_dept_head(employee_doc, title, message):
+	"""One app notification a day per employee + title to the employee's Dept Head (blocked punch tries). Best effort."""
+	try:
+		head = _employee_dept_head_email(employee_doc)
+		if not head:
+			return
+		emp = frappe.db.get_value("Employee", {"user_id": head}, "name")
+		if not emp:
+			u = frappe.db.get_value("User", {"email": head}, "name")
+			emp = frappe.db.get_value("Employee", {"user_id": u}, "name") if u else None
+		if not emp or emp == employee_doc.name:
+			return
+		if frappe.db.sql("""select 1 from `tabJEW HRMS Notification` where employee = %s and title = %s and message like %s and creation >= %s limit 1""",
+		                 (emp, title, "%({0})%".format(employee_doc.name), today())):
+			return
+		_safe_insert_notification(emp, title, message, "Warning", "Employee", employee_doc.name)
+		frappe.db.commit()
+	except Exception:
+		frappe.log_error(title="JEW HRMS dept head alert failed", message=traceback.format_exc())
 
 
 def _checkin_datetime(timestamp=None):
@@ -1542,6 +1583,17 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 			_log_attendance_debug("attendance_sequence_blocked", context)
 			return _fail(sequence_message, sequence_code)
 
+		# One phone = one employee: a phone (app device id) that another employee punched from in the last
+		# "mark.device_days" days cannot punch for this employee (logging in with several IDs on one phone).
+		_other = _device_other_employee(employee.name, device_id)
+		if _other:
+			context.update({"device_used_by": _other.get("employee")})
+			_log_attendance_debug("shared_device_blocked", context)
+			_alert_dept_head(employee, "Shared phone blocked - your staff", "{0} ({1}) tried Mark {2} at {3} on a phone already used by {4}. The punch was refused.".format(
+				employee.employee_name, employee.name, log_type.title(), now_datetime().strftime("%H:%M"), _other.get("employee_name") or _other.get("employee")))
+			return _fail("This phone is already used for attendance by {0}. One phone can mark attendance for only one employee. Use your own phone or contact HR.".format(
+				_other.get("employee_name") or _other.get("employee")), "shared_device_blocked")
+
 		face_profile = _active_face(employee.name)
 		context["face_template_exists"] = bool(face_profile)
 		if not face_profile:
@@ -1613,6 +1665,8 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 		if _mock:
 			context.update({"mock_gps": _mock})
 			_log_attendance_debug("mock_gps_blocked", context)
+			_alert_dept_head(employee, "Fake GPS blocked - your staff", "{0} ({1}) tried Mark {2} at {3} with a fake GPS location. The punch was refused.".format(
+				employee.employee_name, employee.name, log_type.title(), now_datetime().strftime("%H:%M")))
 			return _fail("Fake / mock GPS location found ({0}). Turn OFF any fake-location app and 'Mock location app' in phone Developer options, keep Location ON, then mark attendance again.".format(_mock), "mock_gps_detected")
 		_rule_block = _rules_fire("Punch " + log_type, employee.name, lambda: _re().punch_context(
 			employee.name, log_type, checkin_time, face_result.get("distance"), nearest.get("distance_meter"), timestamp))

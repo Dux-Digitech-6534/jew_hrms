@@ -60,6 +60,7 @@ r("mark.always_present", "mark", "Manual changes and regularization", "Regulariz
 r("mark.server_time", "mark", "Punch time and GPS", "Punch time = server time", "On = the punch is saved with the server's clock; the phone's clock is kept only in Punch audit", "check", 1, source="api.py mark_attendance", levels="")
 r("mark.phone_time_max", "mark", "Punch time and GPS", "Block punch when phone time is off by (minutes)", "Phone date / time this far from the server = punch refused with a warning (0 = do not block)", "int", 5, source="api.py PHONE_TIME_MAX_DIFF_SECONDS", levels="")
 r("mark.mock_gps", "mark", "Punch time and GPS", "Fake (mock) GPS", "Block = refuse a punch whose GPS is the exact same point as on another day with a tiny accuracy (fake-location apps). Flag only = shown in Punch audit", "select", "Block", source="api.py _mock_gps_reason", options=["Block", "Flag only"])
+r("mark.device_days", "mark", "Punch time and GPS", "One phone = one employee (days)", "A phone another employee punched from in this many days cannot punch for someone else (0 = off). Set 0 for one employee to allow a shared phone", "int", 30, source="api.py _device_other_employee")
 r("mark.od_office", "mark", "Manual changes and regularization", "Half-day OD + office minimum hours", "This many office hours = Present", "float", 2, source="api.py:749")
 
 # ---------------- Sunday / holidays ----------------
@@ -123,6 +124,7 @@ r("a.live_heads", "audit", "Face and liveness", "Live face check reviewers (Dept
 r("a.live_hr", "audit", "Face and liveness", "Live face check reviewers (HR side)", "", "json", "[]", legacy="conf:jew_hrms_live_check_hr", source="site_config jew_hrms_live_check_hr", levels="")
 r("audit.live_check", "audit", "Face and liveness", "Live face check (blink) for everyone", "On = every employee does the live face scan (blink) on Mark In / Mark Out. Off = only employees ticked in Punch audit > Live check", "check", 0, source="liveness_service.rule_on · Employee.custom_live_face_check")
 r("a.mock_acc", "audit", "Flags", "Mock GPS accuracy limit (m)", "A GPS point repeated exactly on another day with accuracy at or below this is fake GPS (blocked / flagged)", "float", 3, source="api.py _mock_gps_reason · punch_audit.py", levels="")
+r("a.mock_hard", "audit", "Flags", "Fake GPS: block accuracy at or below (m)", "Fake-location apps send an accuracy of 1 m; real phones report a few metres or more. A punch with accuracy at or below this is refused (0 = off)", "float", 1, source="api.py _mock_gps_reason", levels="CPE")
 r("a.speed", "audit", "Flags", "Too-fast travel (km/h)", "Two punches of one employee more than 5 km apart, faster than this speed, are flagged", "int", 150, source="punch_audit.py _compute_flags", levels="")
 r("a.drift", "audit", "Flags", "Phone clock difference (warning / serious)", "Difference between phone and server time", "text", "120 s / 600 s", source="punch_audit.py:43-44", levels="")
 r("a.centre", "audit", "Flags", "Too close to centre (m)", "Median of the last 6 punches", "float", 3, source="punch_audit.py:46", levels="")
@@ -174,4 +176,5 @@ WIRED = {
 	"adv.max", "adv.inst",
 	# round 5 – punch security
 	"mark.server_time", "mark.phone_time_max", "mark.mock_gps", "audit.live_check", "a.mock_acc", "a.speed",
+	"a.mock_hard", "mark.device_days",
 }
