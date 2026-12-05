@@ -627,6 +627,7 @@ def _compute_flags(rows):
 			pt_days[(r["employee"], round(r["lat"], 7), round(r["lon"], 7))].add(r["date"])
 	mock_acc, speed = flt(_hr_live("a.mock_acc", 3)) or 3, flt(_hr_live("a.speed", 150)) or 150
 	travel, api = {}, _api()
+	screen_min = flt(_hr_live("a.screen_score", 0))
 	seq = defaultdict(list)
 	for r in rows:
 		if r["lat"] and r["lon"] and r["source"] != "HR Manual":
@@ -661,6 +662,9 @@ def _compute_flags(rows):
 			f.append({"k": "MOCK", "sev": 3} if (r["acc"] is not None and r["acc"] <= mock_acc) else {"k": "SAMEPT", "sev": 2})
 		if r["id"] in travel:
 			f.append(travel[r["id"]])
+		# photo / video on a screen: the live scan's face score (MiniFASNet) is low. Real faces score above ~1.
+		if r.get("live") is not None and r["live"] < screen_min:
+			f.append({"k": "SCREEN", "v": round(r["live"], 2), "sev": 3 if r["live"] < screen_min - 1 else 2})
 	return flags
 
 
@@ -890,7 +894,8 @@ def save_settings(retention_days=None):
 
 # ----------------------------------------------------------------------------- filters + export
 FLAG_TEXT = {"SHARED": "Shared device", "NEWDEV": "New device", "DRIFT": "Clock drift", "FLAT": "Flat face score",
-             "CENTRE": "GPS at centre", "MANUAL": "HR manual", "MOCK": "Mock GPS", "SAMEPT": "Same GPS point", "TRAVEL": "Too fast travel"}
+             "CENTRE": "GPS at centre", "MANUAL": "HR manual", "MOCK": "Mock GPS", "SAMEPT": "Same GPS point", "TRAVEL": "Too fast travel",
+             "SCREEN": "Photo / screen suspect"}
 
 
 def _apply_filters(rows, f):

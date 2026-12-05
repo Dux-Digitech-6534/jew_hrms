@@ -347,7 +347,7 @@ function jewPunchAuditBuild(page) {
 	// ---- DS markup helpers
 	const pill = (icon, label, value, tint, num) => '<span class="fpill"><span class="tile t-' + (tint || "mut") + '">' + ic(icon, 13) + '</span>' + (label ? '<span class="k">' + label + ':</span>' : "") + '<span class="v' + (num ? " n" : "") + '">' + esc(value) + '</span></span>';
 	const tag = (t, label) => '<span class="tag ' + t + '">' + label + '</span>';
-	const FLAG_CHIPS = [["all", "All flags"], ["MOCK", "Mock GPS"], ["SAMEPT", "Same GPS point"], ["TRAVEL", "Too fast travel"], ["SHARED", "Shared device"], ["NEWDEV", "New device"], ["DRIFT", "Clock"], ["FLAT", "Flat face"], ["CENTRE", "GPS at centre"]];
+	const FLAG_CHIPS = [["all", "All flags"], ["MOCK", "Mock GPS"], ["SAMEPT", "Same GPS point"], ["TRAVEL", "Too fast travel"], ["SCREEN", "Photo / screen"], ["SHARED", "Shared device"], ["NEWDEV", "New device"], ["DRIFT", "Clock"], ["FLAT", "Flat face"], ["CENTRE", "GPS at centre"]];
 	function flagTag(f) {
 		if (f.k === "MANUAL") return tag("draft", "HR manual");
 		if (f.k === "SHARED") return tag("err", "Shared device · " + f.n + " employees");
@@ -357,6 +357,7 @@ function jewPunchAuditBuild(page) {
 		if (f.k === "MOCK") return tag("err", "Mock GPS");
 		if (f.k === "SAMEPT") return tag("pending", "Same GPS point");
 		if (f.k === "TRAVEL") return tag("err", "Too fast · " + f.km + " km / " + f.min + " min");
+		if (f.k === "SCREEN") return tag(f.sev >= 3 ? "err" : "pending", "Photo / screen? · score " + f.v);
 		return tag("pending", "GPS at centre");
 	}
 	const photoUrl = (p) => "/api/method/" + API + "get_punch_photo?name=" + encodeURIComponent(p.audit) + "&kind=punch";
@@ -1356,7 +1357,8 @@ function jewPunchAuditBuild(page) {
 			CENTRE: ["GPS sits at the centre of the site" + (p.dist != null ? " (" + p.dist + " m)" : ""), "Real GPS drifts by a few metres. Landing on the centre on each of the last 6 punches can point to a mock-location app."],
 			MOCK: ["Fake (mock) GPS" + (p.acc != null ? " · accuracy " + p.acc + " m" : ""), "This exact GPS point (to 1 cm) was also sent on another day, with a tiny accuracy. Real GPS never repeats like this; fake-location apps do. New punches like this are now blocked."],
 			SAMEPT: ["Same GPS point as on another day", "The phone sent the identical point on two different days. It can be a cached location or a fake-location app. Check the photo and device."],
-			TRAVEL: ["Moved " + f.km + " km in " + f.min + " min", "Compared with this employee's previous punch the phone moved faster than a vehicle can. One of the two locations is probably fake."]
+			TRAVEL: ["Moved " + f.km + " km in " + f.min + " min", "Compared with this employee's previous punch the phone moved faster than a vehicle can. One of the two locations is probably fake."],
+			SCREEN: ["Live face score " + f.v + " (low)", "The face check scored this scan like a photo or a video shown on a screen. Real faces usually score above 1. Open the punch photo and check that it is a live person."]
 		};
 		return T[f.k] || ["Flag", ""];
 	}

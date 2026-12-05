@@ -982,6 +982,47 @@ def _apply_time_od_attendance(doc):
 			frappe.get_doc("Attendance", att.name).cancel()
 
 
+# NP2 "relaxation" rule. site_config "jew_np2_relax" = {"projects": ["PROJ-0004"], "allow": 4, "minutes": 60}. Without that key (or for an
+# employee of another project) nothing changes. For such an employee, IN up to `minutes` after shift start (after the normal late-mark grace)
+# and OUT up to `minutes` before shift end (before the normal early grace) each use one of `allow` relaxations a month, late + early counted
+# together; the (allow+1)th use is a Half Day. Later than `minutes` late / earlier than `minutes` early is a Half Day straight away.
+def _relax_cfg(employee):
+	conf = frappe.conf.get("jew_np2_relax")
+	if not conf or not isinstance(conf, dict):
+		return None
+	proj = frappe.db.get_value("Employee", employee, "custom_project")
+	if not proj or proj not in (conf.get("projects") or []):
+		return None
+	return {"allow": cint(conf.get("allow") or 4), "minutes": cint(conf.get("minutes") or 60), "free_early": cint(conf.get("free_early") or 15), "since": conf.get("since")}
+
+
+def _relax_prior_uses(employee, attendance_date, start_t, end_t, cfg, free_late, break_minutes, full_hours):
+	"""How many relaxations this employee already used earlier this month (days before attendance_date), from the real punches."""
+	first = attendance_date.replace(day=1)
+	if cfg.get("since"):                 # optional "since": count only from this date (a fresh start part-way through a month)
+		first = max(first, getdate(cfg["since"]))
+	if first >= attendance_date:
+		return 0
+	rows = frappe.db.sql("select date(time), min(case when log_type = 'IN' then time end), max(case when log_type = 'OUT' then time end) "
+	                     "from `tabEmployee Checkin` where employee = %s and time >= %s and time < %s group by date(time)", (employee, first, attendance_date))
+	apps = frappe.get_all("JEW Late Early Application", filters={"employee": employee, "status": "Approved", "application_date": ["between", [first, add_days(attendance_date, -1)]]},
+	                      fields=["application_date", "application_type"]) if frappe.db.exists("DocType", "JEW Late Early Application") else []
+	ok_late = {getdate(a.application_date) for a in apps if a.application_type == "Late Coming"}
+	ok_early = {getdate(a.application_date) for a in apps if a.application_type == "Early Going"}
+	span, free_e = timedelta(minutes=cfg["minutes"]), timedelta(minutes=cfg["free_early"])
+	uses = 0
+	for d, t_in, t_out in rows:
+		d = getdate(d)
+		s_dt, e_dt = datetime.combine(d, start_t), datetime.combine(d, end_t)
+		if t_in and s_dt + timedelta(minutes=free_late) < t_in <= s_dt + span and d not in ok_late:
+			uses += 1
+		if t_out:
+			done = bool(t_in) and (((t_out - t_in).total_seconds() / 60.0 - break_minutes) / 60.0) >= full_hours
+			if e_dt - span <= t_out < e_dt - free_e and not done and d not in ok_early:
+				uses += 1
+	return uses
+
+
 def _evaluate_attendance_policy(employee, attendance_date=None, in_time=None, out_time=None, shift=None):
 	policy = _get_active_policy(employee=employee, shift=shift)
 	if not policy:
@@ -1021,8 +1062,16 @@ def _evaluate_attendance_policy(employee, attendance_date=None, in_time=None, ou
 		working_hours = round(working_hours + od_hours, 2)
 	full_day_minimum_hours = float(policy.full_day_minimum_hours or 8)
 	np26 = _np26_on() and (policy.get("shift_name") == NP26_POLICY_SHIFT)
+	relax, relax_prior, relax_late_used = _relax_cfg(employee), 0, False
+	if relax:
+		try:
+			relax_prior = _relax_prior_uses(employee, attendance_date, policy_shift_start, policy_shift_end, relax,
+			                                cint(_hr_rule("late.arrival_grace", LATE_ARRIVAL_GRACE_MINUTES, employee)), int(policy.break_minutes or 0), full_day_minimum_hours)
+		except Exception:
+			frappe.log_error(frappe.get_traceback(), "JEW HRMS NP2 relaxation count failed")
+			relax = None
 	if in_dt:
-		allowed_in = datetime.combine(attendance_date, policy_shift_start) + timedelta(minutes=int(policy.late_coming_grace_minutes or 0))
+		allowed_in = datetime.combine(attendance_date, policy_shift_start) + timedelta(minutes=(relax["minutes"] if relax else int(policy.late_coming_grace_minutes or 0)))
 		if in_dt > allowed_in:
 			# Arriving past the Late Coming threshold is only excused if the employee
 			# has an APPROVED self-service "JEW Late Early Application" (Late Coming)
@@ -1050,7 +1099,7 @@ def _evaluate_attendance_policy(employee, attendance_date=None, in_time=None, ou
 		strict_allowed_in = datetime.combine(attendance_date, policy_shift_start) + timedelta(minutes=la_grace)
 		np26_late_excused = bool(np26 and in_dt.time() <= _parse_time(_hr_rule("late.approved_until", "11:00", employee), time(11, 0)) and frappe.db.exists("JEW Late Early Application", {
 			"employee": employee, "application_type": "Late Coming", "application_date": attendance_date, "status": "Approved"}))
-		if in_dt > strict_allowed_in and not np26_late_excused:   # approved special late coming (<= 11:00) is NOT a Late Mark
+		if (not relax) and in_dt > strict_allowed_in and not np26_late_excused:   # approved special late coming (<= 11:00) is NOT a Late Mark
 			la_count = _issue_count(employee, "Late Arrival", attendance_date) + 1
 			la_is_half_day_trigger = (
 				la_count > la_allow
@@ -1059,6 +1108,17 @@ def _evaluate_attendance_policy(employee, attendance_date=None, in_time=None, ou
 			hours_complete = bool(out_dt) and working_hours >= full_day_minimum_hours
 			la_action = "Mark Half Day" if (la_is_half_day_trigger and not hours_complete) else "Warn Only"
 			issues.append({"issue_type": "Late Arrival", "count": la_count, "limit": la_allow, "action": la_action})
+	if relax and in_dt:
+		r_start = datetime.combine(attendance_date, policy_shift_start)
+		r_free = r_start + timedelta(minutes=cint(_hr_rule("late.arrival_grace", LATE_ARRIVAL_GRACE_MINUTES, employee)))
+		r_excused = bool(in_dt.time() <= _parse_time(_hr_rule("late.approved_until", "11:00", employee), time(11, 0)) and frappe.db.exists("JEW Late Early Application", {
+			"employee": employee, "application_type": "Late Coming", "application_date": attendance_date, "status": "Approved"}))
+		if r_free < in_dt <= r_start + timedelta(minutes=relax["minutes"]) and not r_excused:
+			relax_late_used = True
+			la_count = relax_prior + 1
+			hours_complete = bool(out_dt) and working_hours >= full_day_minimum_hours
+			issues.append({"issue_type": "Late Arrival", "count": la_count, "limit": relax["allow"],
+			               "action": "Mark Half Day" if (la_count > relax["allow"] and not hours_complete) else "Warn Only"})
 	if out_dt:
 		festival = _get_festival_exemption(attendance_date)
 		if festival:
@@ -1073,7 +1133,7 @@ def _evaluate_attendance_policy(employee, attendance_date=None, in_time=None, ou
 					"festival_exemption": festival.festival_name,
 				})
 		else:
-			allowed_out = datetime.combine(attendance_date, policy_shift_end) - timedelta(minutes=int(policy.early_going_grace_minutes or 0))
+			allowed_out = datetime.combine(attendance_date, policy_shift_end) - timedelta(minutes=(relax["free_early"] if relax else int(policy.early_going_grace_minutes or 0)))
 			# Site staff (NP2-6J Office + Site Time, all sites): a full day's hours (net of the break = Full Day Minimum Hours, e.g. 9:00-18:00 on a 9:30-18:30 shift) means the day is
 			# Present - leaving before shift end / the early-going grace is NOT an Early Going when the hours are already complete.
 			np26_hours_done = bool(policy.get("shift_name") in SITE_HOURS_DONE_SHIFTS and in_dt and working_hours >= full_day_minimum_hours)
@@ -1087,10 +1147,13 @@ def _evaluate_attendance_policy(employee, attendance_date=None, in_time=None, ou
 				}))
 				if np26 and has_approved_early_going and out_dt.time() < _parse_time(_hr_rule("late.approved_early_from", "17:00", employee), time(17, 0)):
 					has_approved_early_going = False   # special early-leaving permission only covers leaving from 5:00 PM
-				issues.append({
-					"issue_type": "Early Going", "count": 0, "limit": 0,
-					"action": "Warn Only" if has_approved_early_going else "Mark Half Day",
-				})
+				eg_count, eg_limit = 0, 0
+				eg_action = "Warn Only" if has_approved_early_going else "Mark Half Day"
+				if relax and not has_approved_early_going and out_dt >= datetime.combine(attendance_date, policy_shift_end) - timedelta(minutes=relax["minutes"]):
+					eg_count = relax_prior + (1 if relax_late_used else 0) + 1
+					eg_limit = relax["allow"]
+					eg_action = "Mark Half Day" if eg_count > eg_limit else "Warn Only"
+				issues.append({"issue_type": "Early Going", "count": eg_count, "limit": eg_limit, "action": eg_action})
 	if in_dt and not out_dt:
 		issues.append({"issue_type": "Missing Mark Out", "count": 1, "limit": 0, "action": "Regularization Required"})
 	if in_dt and out_dt:
@@ -1604,7 +1667,7 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 		# challenge burst and picks the frontal frame used for the face match itself - whatever image the
 		# client sent as face_image is ignored, so a photo cannot be slipped in next to a live burst.
 		from jew_hrms_mobile import liveness_active, liveness_service
-		live_encoding = None
+		live_encoding, _live_passive = None, None
 		if liveness_service.active_for(employee.name):
 			live_ok, live_res = liveness_active.verify_active(employee.name, liveness_challenge, liveness_frames)
 			context["liveness_code"] = live_res.get("code")
@@ -1612,6 +1675,7 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 				_log_attendance_debug("liveness_failed", context)
 				return _fail(live_res.get("message"), live_res.get("code", "liveness_failed"))
 			face_image, image_data, live_encoding = live_res["frame"], None, live_res.get("encoding")
+			_live_passive = live_res.get("passive")
 
 		image_payload = face_image or image_data
 		if not image_payload:
@@ -1620,6 +1684,9 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 
 		_t_face = _perf()
 		matched, face_result = _verify_face(employee.name, image_payload, encoding=live_encoding)
+		# 05-12-2026: keep the live scan's photo / screen score for Punch audit (flag "SCREEN"; never blocks)
+		if _live_passive and isinstance(face_result, dict) and not face_result.get("liveness"):
+			face_result["liveness"] = _live_passive
 		_face_ms = (_perf() - _t_face) * 1000
 		context.update({
 			"face_detected_count": face_result.get("face_detected_count"),
@@ -3718,7 +3785,8 @@ def _pending_with_text(doctype, row, employee_doc=None):
 			st = row.get("jew_od_status")
 			if cint(row.get("docstatus")) != 0 or st not in ("Pending Dept Head", "Pending"):
 				return ""
-			label = "Department Head" if st == "Pending Dept Head" else ("On Duty approver" if _od_np26_employee(employee_doc.name) else "final approval")
+			np = _od_np26_employee(employee_doc.name)
+			label = "Department Head" if st == "Pending Dept Head" or (not np and _od_final_dept_head(employee_doc)) else ("On Duty approver" if np else "final approval")
 			who = _names_text(_od_stage_recipients(frappe._dict({"jew_od_status": st}), employee_doc))
 		elif doctype == "JEW Attendance Regularization":
 			if (row.get("status") or "Pending") != "Pending":
@@ -3747,7 +3815,8 @@ def _my_approvers(employee_doc):
 		dh_is_md = bool(dh) and dh.lower() in {e.lower() for e in _md_emails()}
 		direct = _bool(employee_doc.get("custom_reports_direct_to_owner")) or not dh
 		first = (dh_name + " (MD)") if dh_is_md else (md + " (MD)" if direct else dh_name)
-		od = _names_text(_od_approver_emails()) if _od_np26_employee(employee_doc.name) else (" → ".join(x for x in (dh_name, "HR") if x))
+		od = _names_text(_od_approver_emails()) if _od_np26_employee(employee_doc.name) else (
+			dh_name if _od_final_dept_head(employee_doc) else " → ".join(x for x in (dh_name, "HR") if x))
 		return {
 			"dept_head": dh_name, "md": md, "hr": hr,
 			"leave": " → ".join(x for x in (first, "" if (dh_is_md or direct) else "MD", "HR") if x),
@@ -7077,6 +7146,22 @@ def _od_np26_employee(employee):
 	return bool(_od_approver_emails()) and _np26_is_site_employee(employee)
 
 
+# An On Duty approver (Bharat Jha) is also Department Head of staff the NP2/6J rule above does not cover: for his own
+# team his approval is FINAL too - one step, no HR stage (HR instruction, 05-12-2026). A sole approver still wins.
+def _od_final_dept_head(employee):
+	"""The Department Head's email when this employee's On Duty is decided finally by that Department Head (because
+	he is one of the On Duty approvers), else None. `employee` is an Employee doc/row or an employee id."""
+	try:
+		if isinstance(employee, str):
+			employee = frappe.db.get_value("Employee", employee, ["name", "custom_dept_head_email"], as_dict=True)
+		if not employee or _sole_approver(employee.get("name")):
+			return None
+		dh = _employee_dept_head_email(employee)
+		return dh.lower() if dh and dh.lower() in _od_approver_emails() else None
+	except Exception:
+		return None
+
+
 def _od_initial_stage(employee_doc):
 	"""(status, recipients) for a brand-new On Duty request. The Department Head
 	approves first, then it goes to the final approver (HR, or sunil.surana for the
@@ -7085,6 +7170,9 @@ def _od_initial_stage(employee_doc):
 	never asked to approve the one request twice."""
 	if _od_np26_employee(employee_doc.name):
 		return "Pending", _od_approver_emails()
+	fdh = _od_final_dept_head(employee_doc)
+	if fdh:
+		return "Pending", [fdh]
 	finals = _od_final_approver_emails(employee_doc) or []
 	dh = _employee_dept_head_email(employee_doc)
 	if dh and dh.lower() not in [e.lower() for e in finals]:
@@ -7096,6 +7184,9 @@ def _od_stage_recipients(doc, employee_doc):
 	"""Approver email(s) for the On Duty request's CURRENT stage."""
 	if _od_np26_employee(employee_doc.name):
 		return _od_approver_emails()
+	fdh = _od_final_dept_head(employee_doc)
+	if fdh:
+		return [fdh]
 	if doc.jew_od_status == "Pending Dept Head":
 		dh = _employee_dept_head_email(employee_doc)
 		return [dh] if dh else []
@@ -7199,7 +7290,9 @@ def get_pending_on_duty():
 		order_by="from_date asc, modified desc", limit_page_length=100, ignore_permissions=True,
 	)
 	# NP2/6J requests belong to the On Duty approver only; HR/admin keeps everything else
-	rows = [r for r in rows if (is_app and _od_np26_employee(r["employee"])) or (is_adm and not _od_np26_employee(r["employee"]))]
+	me = str(frappe.session.user).lower()
+	rows = [r for r in rows if (is_app and (_od_np26_employee(r["employee"]) or _od_final_dept_head(r["employee"]) == me))
+	        or (is_adm and not _od_np26_employee(r["employee"]))]
 	rows = [r for r in rows if _in_hod_scope(r["employee"])]   # HOD with the Admin role: only his own staff
 	for r in rows:
 		r["employee_name"] = r.get("employee_name") or frappe.db.get_value("Employee", r["employee"], "employee_name")
@@ -7216,10 +7309,23 @@ def decide_on_duty(name=None, action=None, remarks=None):
 		if not _od_is_approver():
 			return _fail("Only the On Duty approver (Bharat Jha) can approve or reject an NP2 / 6J On Duty request.", "permission_denied")
 		return _decide_on_duty(name=name, action=action, remarks=remarks, acting_user=frappe.session.user, via_admin=False)
+	if req_emp and _od_final_dept_head(req_emp) == str(frappe.session.user).lower():   # his own team: his decision is final
+		return _decide_on_duty(name=name, action=action, remarks=remarks, acting_user=frappe.session.user, via_admin=False)
 	_require_admin()
 	if req_emp and not _in_hod_scope(req_emp):
 		return _fail("You do not have permission for this employee.", "permission_denied")
 	return _decide_on_duty(name=name, action=action, remarks=remarks, acting_user=frappe.session.user, via_admin=True)
+
+
+def _od_nothing_to_create(doc):
+	"""True when HRMS would refuse this Attendance Request with 'No attendance records to create': every day is a
+	holiday, a leave day or already marked with the same status (e.g. Present after a manual / regularized punch)."""
+	try:
+		warnings = doc.get_attendance_warnings() or []
+		days = date_diff(doc.to_date, doc.from_date) + 1
+		return len(warnings) == days and not any(w.get("action") == "Overwrite" for w in warnings)
+	except Exception:
+		return False
 
 
 def _decide_on_duty(name=None, action=None, remarks=None, acting_user=None, via_admin=False):
@@ -7240,6 +7346,11 @@ def _decide_on_duty(name=None, action=None, remarks=None, acting_user=None, via_
 	if cint(doc.get("half_day")) and doc.get("half_day_date") and getdate(doc.from_date) == getdate(doc.to_date) \
 			and frappe.db.exists("Attendance", {"employee": doc.employee, "attendance_date": doc.half_day_date, "docstatus": 1, "status": "Half Day"}):
 		doc.flags.ignore_validate = True    # day already marked Half Day: HRMS validation would refuse every save; _finalize_od_half_present counts the office half
+	elif _od_nothing_to_create(doc):
+		# Every day already has attendance with the same status (or is a holiday / leave): HRMS refuses even SAVING the
+		# decision ("No attendance records to create"), so both Approve and Reject failed. Skip only that one check;
+		# the attendance already there is left as it is.
+		doc.validate_no_attendance_to_create = lambda: None
 	if status not in ("Pending Dept Head", "Pending"):
 		return _fail("This request has already been decided.", "invalid_status")
 	employee_doc = frappe.get_doc("Employee", doc.employee)
@@ -7248,7 +7359,8 @@ def _decide_on_duty(name=None, action=None, remarks=None, acting_user=None, via_
 		if not acting_user or acting_user.lower() not in allowed:
 			return _fail("You are not the approver for this request.", "permission_denied")
 	date_range = "{0} to {1}".format(_fmt_dmy(doc.from_date), _fmt_dmy(doc.to_date))
-	if _od_np26_employee(doc.employee):
+	od_final_dh = (not _od_np26_employee(doc.employee)) and bool(_od_final_dept_head(employee_doc))
+	if _od_np26_employee(doc.employee) or od_final_dh:
 		doc.add_comment("Info", "On Duty {0} by {1}. Remarks: {2}".format(action, _user_display_name(acting_user or frappe.session.user), remarks or "-"))   # approval history
 	if action == "Rejected":
 		doc.jew_od_status = "Rejected"
@@ -7257,7 +7369,7 @@ def _decide_on_duty(name=None, action=None, remarks=None, acting_user=None, via_
 		frappe.db.commit()
 		_safe_insert_notification(doc.employee, "On Duty request updated", f"On Duty {date_range}: Rejected", "Info", "Attendance Request", doc.name)
 		return _ok({"name": doc.name, "status": "Rejected"}, "On Duty request rejected.")
-	if status == "Pending Dept Head" and not _od_np26_employee(doc.employee):   # NP2/6J: one step, the approver decides finally
+	if status == "Pending Dept Head" and not _od_np26_employee(doc.employee) and not od_final_dh:   # NP2/6J / OD-approver's own team: one step, final
 		# Department Head approved -> forward to the final approver (HR / Sunil).
 		doc.jew_od_status = "Pending"
 		if remarks:

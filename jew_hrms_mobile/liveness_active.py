@@ -590,7 +590,7 @@ def verify_active(employee, token, frames_json, scope="att"):
 			_record_failure(employee, scope)
 			return _result(False, "liveness_failed", MESSAGES.get(reason, MESSAGES["step_failed"]), reason=reason)
 		_clear_failures(employee, scope)
-		return _result(True, "success", "Live scan passed.", frame=frames[info["first_idx"]], encoding=[float(v) for v in enc_first], flash=flash)
+		return _result(True, "success", "Live scan passed.", frame=frames[info["first_idx"]], encoding=[float(v) for v in enc_first], flash=flash, passive=passive)
 	except Exception:
 		base._log().error("site=%s emp=%s ACTIVE liveness analysis crashed (fail-closed)", site, employee, exc_info=True)
 		return _result(False, "liveness_error")
