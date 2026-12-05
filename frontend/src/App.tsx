@@ -487,7 +487,10 @@ export default function App() {
     }
     if (next === "onDuty") {
       const mine = await call(API.getMyOnDuty);
-      setOnDutyData({ requests: mine.requests || [] });
+      // On Duty approvers (e.g. a Department Head) also get the requests waiting for them right here, with Approve / Reject
+      let pendingOD: any[] = [];
+      if (caps.can_approve_on_duty) { try { pendingOD = (await call(API.getPendingOnDuty)).requests || []; } catch { pendingOD = []; } }
+      setOnDutyData({ requests: mine.requests || [], pending: pendingOD });
     }
     if (next === "onDutyApproval" && caps.can_approve_on_duty) {
       const pending = await call(API.getPendingOnDuty);
@@ -1276,6 +1279,8 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
       if (challenge?.enabled) {
         if (challenge.locked) throw new Error(challenge.message || "Too many failed attempts. Please try again later.");
         liveFrames = await runActiveLiveness(challenge);
+        // screen colour check (only when the server asked for it): the screen glows the server's random colours
+        if (liveFrames && Array.isArray(challenge.flash) && challenge.flash.length) liveFrames = [...liveFrames, ...(await flashScan(() => (streamRef.current ? videoRef.current : null), challenge.flash))];
       }
       setFaceStatus("Face captured");
       const tCap = performance.now();
@@ -2051,12 +2056,17 @@ function OnDuty({ data, flash, reload, caps }: any) {
     if (result) { setForm(DEFAULT_FORM); if ((result as any).whatsapp?.text) wa.setWaShare({ ...(result as any).whatsapp, title: "Request submitted" }); }
   };
   const requests = data.requests || [];
+  const pending = data.pending || [];
   const OD_MODES = [
     { key: "full", label: "Full Day" },
     { key: "time", label: "Particular Time" },
     { key: "half", label: "Half Day" },
   ];
   return <>
+    {pending.length > 0 && <>
+      <div className="sec-lab" style={{ marginTop: 0 }}>Waiting for your approval <span className="num" style={{ color: "var(--faint)" }}>{pending.length}</span></div>
+      <OnDutyApproval requests={pending} flash={flash} reload={reload} />
+    </>}
     <div className="card">
       <div className="grid2">
         <Field label="From date" icon="calendar" type="date" value={form.from_date} onChange={setFromDate} />
@@ -2229,6 +2239,7 @@ function Admin({ open, caps, data }: any) {
       {caps.can_approve_leave && <Mod icon="check" title="Leave approval" sub="Approve or reject requests" onClick={() => open("leaveApproval")} />}
       {caps.can_approve_late_early && <Mod icon="check" cyan title="Late/Early approval" sub="Approve or reject requests" onClick={() => open("lateEarlyApproval")} />}
       {caps.can_approve_late_early_hr && <Mod icon="check" cyan title="Late/Early — HR approval" sub="Final sign-off after Dept Head" onClick={() => open("lateEarlyApprovalHr")} />}
+      {caps.can_approve_on_duty && <Mod icon="briefcase" title="On Duty approval" sub="Approve or reject requests" onClick={() => open("onDutyApproval")} />}
       {caps.can_decide_cancellations && <Mod icon="close" title="Cancellations" sub="Approve/reject cancellation requests" onClick={() => open("cancellationApproval")} />}
       {caps.can_view_admin && <Mod icon="users" cyan title="Employees" sub="Face / location status" onClick={() => open("employees")} />}
       {caps.can_view_admin && <Mod icon="calendar" title="Attendance calendar" sub="Employee-wise day view" onClick={() => open("history")} />}
@@ -2345,6 +2356,33 @@ const GUIDE_PROMPTS: Record<string, string> = {
   blink: "Look straight and BLINK your eyes once",
 };
 type LiveFrame = { f: string; p: number };
+
+// 5 Dec 2026 - screen colour check: the screen glows the colours the server picked (random order, sent with the
+// one-time challenge). A real face in front of the phone picks up that light; a video on another phone / laptop
+// does not. Frames are tagged {f, c: colour index}; the SERVER measures the face colour and decides.
+const flashScan = async (getVideo: () => HTMLVideoElement | null, colors: string[]): Promise<{ f: string; c: number }[]> => {
+  const out: { f: string; c: number }[] = [];
+  const cover = document.createElement("div");
+  cover.style.cssText = "position:fixed;inset:0;z-index:2147483647;display:flex;align-items:flex-end;justify-content:center;padding:0 24px 18vh;text-align:center;font:600 18px system-ui,sans-serif;color:#fff;text-shadow:0 1px 3px #000";
+  const label = document.createElement("div");
+  label.textContent = "Keep your face in front of the phone and hold still";
+  cover.appendChild(label);
+  document.body.appendChild(cover);
+  try {
+    for (let i = 0; i < colors.length; i += 1) {
+      cover.style.background = colors[i];
+      await regSleepMs(330);
+      for (let k = 0; k < 2; k += 1) {
+        const v = getVideo();
+        if (!v) throw new Error("Camera stopped. Please try again.");
+        const f = regGrabFrame(v, 400, 0.8);
+        if (f) out.push({ f, c: i });
+        await regSleepMs(110);
+      }
+    }
+  } finally { cover.remove(); }
+  return out;
+};
 
 const guidedLiveScan = async (getVideo: () => HTMLVideoElement | null, steps: string[], setText: (text: string) => void, matchSide: number): Promise<LiveFrame[] | null> => {
   const lm = await withTimeout(loadFaceLandmarker(), 12000);

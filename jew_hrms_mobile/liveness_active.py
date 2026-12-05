@@ -78,7 +78,73 @@ MESSAGES = {
 	"not_live": "This looks like a photo or a screen, not a live face. Please use your real face in good light and try again.",
 	"step_failed": "Live check failed. Please follow the on-screen instruction (turn your head slowly / blink) and try again.",
 	"blink_not_seen": "Your blink was not seen clearly. Look straight at the camera, blink once normally, and try again.",
+	"screen_suspect": "This looks like a video or a screen, not a live face. Hold your own phone in front of your face and try again.",
+	"flash_missing": "Please close the app fully, open it again and try again.",
 }
+
+# 5 Dec 2026 - screen colour check (HR Rules Center "audit.flash_check": Off / Flag only / Block, per employee).
+# After the live scan the app lights the screen with 3 colours in a random order chosen here with the one-time
+# challenge. A real face in front of the phone picks up that coloured light; a video played on another phone or
+# laptop shines its own light and does not follow our random order. The server measures the face colour itself.
+FLASH_COLORS = {"r": "#ff0000", "g": "#00ff00", "b": "#0000ff"}
+
+
+def flash_mode(employee=None):
+	try:
+		from jew_hrms_mobile import rules
+		value = str(rules.live("audit.flash_check", "Off", employee=employee) or "Off")
+	except Exception:
+		return "Off"
+	return value if value in ("Flag only", "Block") else "Off"
+
+
+def _flash_delta():
+	try:
+		from jew_hrms_mobile import rules
+		return float(rules.live("a.flash_delta", 0.01))
+	except Exception:
+		return 0.01
+
+
+def _flash_check(flash_frames, colors):
+	"""flash_frames = [{"f": jpeg, "c": colour index}]. For every colour, the face (cheeks / nose, not hair or
+	background) must carry MORE of that colour in its own frames than in the other colours' frames, by at least
+	a.flash_delta (share of that channel in the face colour). A screen replay does not change with our flash."""
+	import face_recognition
+
+	delta = _flash_delta()
+	chroma = {}
+	for x in flash_frames:
+		try:
+			i = int(x.get("c"))
+		except Exception:
+			continue
+		if i < 0 or i >= len(colors):
+			continue
+		rgb = _decode_frame(x.get("f"))
+		if rgb is None:
+			continue
+		locs = face_recognition.face_locations(rgb)
+		if len(locs) != 1:
+			continue
+		t, r, b, l = locs[0]
+		h, w = b - t, r - l
+		roi = rgb[t + int(0.2 * h): b - int(0.1 * h), l + int(0.15 * w): r - int(0.15 * w)]
+		if roi.size == 0:
+			continue
+		m = roi.reshape(-1, 3).mean(axis=0)
+		s = float(m.sum()) + 1e-6
+		chroma.setdefault(i, []).append([float(v) / s for v in m])
+	avg = {i: [sum(v[k] for v in vs) / len(vs) for k in range(3)] for i, vs in chroma.items()}
+	if len(avg) < len(colors):
+		return {"ok": False, "why": "no_face", "seen": len(avg), "delta": delta}
+	margins = []
+	for i, c in enumerate(colors):
+		ch = "rgb".index(c)
+		margins.append(round(avg[i][ch] - max(avg[j][ch] for j in avg if j != i), 4))
+	ok = min(margins) >= delta
+	return {"ok": ok, "why": "ok" if ok else "no_colour", "min": min(margins), "margins": margins, "delta": delta,
+	        "colors": "".join(colors), "chroma": {str(i): [round(v, 4) for v in avg[i]] for i in sorted(avg)}}
 
 
 def _num(key, default, cast=float):
@@ -153,15 +219,25 @@ def new_challenge(employee, scope="att"):
 		if not any(s in TURN_TYPES for s in steps):
 			# a lone blink could in theory be faked by landmark noise on a still picture - always include a turn
 			steps[rng.randrange(len(steps))] = rng.choice(TURN_TYPES)
+	colors = None
+	if scope == "att" and flash_mode(employee) != "Off":
+		colors = ["r", "g", "b"]
+		rng.shuffle(colors)
 	token = frappe.generate_hash(length=32)
 	ttl = _ttl_for(scope)
 	frappe.cache.set_value(
-		_challenge_key(token), {"employee": employee, "steps": steps, "at": time.time(), "scope": scope}, expires_in_sec=ttl
+		_challenge_key(token), {"employee": employee, "steps": steps, "at": time.time(), "scope": scope, "colors": colors}, expires_in_sec=ttl
 	)
-	return {"token": token, "steps": steps, "ttl": ttl, "guided": bool(_num("jew_hrms_liveness_guided", 1, int))}
+	return {"token": token, "steps": steps, "ttl": ttl, "guided": bool(_num("jew_hrms_liveness_guided", 1, int)),
+	        "flash": [FLASH_COLORS[c] for c in colors] if colors else None}
 
 
 def _consume(token, employee, scope="att"):
+	data = _consume_data(token, employee, scope)
+	return list(data.get("steps") or []) if data else None
+
+
+def _consume_data(token, employee, scope="att"):
 	"""Single use: the token is deleted the moment it is read, whatever the outcome of the attempt.
 	A token issued for one scope (attendance / registration) is useless in the other."""
 	if not token:
@@ -175,7 +251,7 @@ def _consume(token, employee, scope="att"):
 		return None
 	if time.time() - float(data.get("at") or 0) > _ttl_for(scope) + 5:
 		return None
-	return list(data.get("steps") or [])
+	return data
 
 
 # ---------------------------------------------------------------- frame analysis
@@ -414,12 +490,19 @@ def verify_active(employee, token, frames_json, scope="att"):
 		return _result(False, "liveness_locked", locked)
 	if not token or not frames_json:
 		return _result(False, "liveness_required")
-	steps = _consume(token, employee, scope)
+	cdata = _consume_data(token, employee, scope) or {}
+	steps = list(cdata.get("steps") or [])
+	colors = cdata.get("colors")
 	if not steps:
 		_record_failure(employee, scope)
 		return _result(False, "liveness_expired")
 	try:
 		frames = frappe.parse_json(frames_json) if isinstance(frames_json, str) else frames_json
+		# screen colour check frames ({"f", "c"}) travel with the scan frames - take them out first
+		flash_frames = []
+		if isinstance(frames, list):
+			flash_frames = [x for x in frames if isinstance(x, dict) and "c" in x][:12]
+			frames = [x for x in frames if not (isinstance(x, dict) and "c" in x)]
 		if not isinstance(frames, list) or len(frames) < MIN_FRAMES or len(frames) > MAX_FRAMES:
 			_record_failure(employee, scope)
 			base._log().info("site=%s emp=%s ACTIVE scope=%s steps=%s FAIL=bad_frame_count n=%s", site, employee, scope, steps, len(frames) if isinstance(frames, list) else "?")
@@ -483,6 +566,18 @@ def verify_active(employee, token, frames_json, scope="att"):
 				pmin = frappe.conf.get("jew_hrms_liveness_passive_min")
 				if pmin is not None and passive and passive.get("score") is not None and passive["score"] < float(pmin):
 					ok, reason = False, "not_live"
+		flash = None
+		if ok and colors:
+			mode = flash_mode(employee)
+			try:
+				flash = _flash_check(flash_frames, colors) if flash_frames else {"ok": False, "why": "missing"}
+			except Exception:
+				base._log().error("site=%s emp=%s FLASH check crashed", site, employee, exc_info=True)
+				flash = {"ok": False, "why": "error"}
+			flash["mode"] = mode
+			base._log().info("site=%s emp=%s FLASH %s", site, employee, frappe.as_json(flash, indent=None))
+			if mode == "Block" and not flash["ok"]:
+				ok, reason = False, ("flash_missing" if flash.get("why") == "missing" else "screen_suspect")
 		base._log().info(
 			"site=%s emp=%s ACTIVE scope=%s steps=%s ok=%s reason=%s frames=%s valid=%s bind=%s passive=%s ms=%.0f t_frames=%.0f t_enc_passive=%.0f full_detects=%s guided=%s phases=%s yaw=%s ear=%s ear_l=%s ear_r=%s",
 			site, employee, scope, steps, ok, reason, len(metrics), sum(1 for m in metrics if m and "yaw" in m),
@@ -495,7 +590,7 @@ def verify_active(employee, token, frames_json, scope="att"):
 			_record_failure(employee, scope)
 			return _result(False, "liveness_failed", MESSAGES.get(reason, MESSAGES["step_failed"]), reason=reason)
 		_clear_failures(employee, scope)
-		return _result(True, "success", "Live scan passed.", frame=frames[info["first_idx"]], encoding=[float(v) for v in enc_first])
+		return _result(True, "success", "Live scan passed.", frame=frames[info["first_idx"]], encoding=[float(v) for v in enc_first], flash=flash)
 	except Exception:
 		base._log().error("site=%s emp=%s ACTIVE liveness analysis crashed (fail-closed)", site, employee, exc_info=True)
 		return _result(False, "liveness_error")

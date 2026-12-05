@@ -50,4 +50,7 @@ export const DICT_5: Array<[string, string, string]> = [
   ["Unable to create Employee Checkin. Please contact admin.", "हाज़िरी सेव नहीं हो पाई। कृपया एडमिन से संपर्क करें।", "Attendance save nahi hui. Please admin se contact karein."],
   ["Location not assigned. Please contact admin.", "लोकेशन असाइन नहीं है। कृपया एडमिन से संपर्क करें।", "Location assign nahi hai. Please admin se contact karein."],
   ["Refreshing the app…", "ऐप रीफ़्रेश हो रहा है…", "App refresh ho raha hai…"],
+  ["Keep your face in front of the phone and hold still", "चेहरा फ़ोन के सामने रखें और स्थिर रहें", "Chehra phone ke saamne rakhein aur hile nahi"],
+  ["This looks like a video or a screen, not a live face. Hold your own phone in front of your face and try again.", "यह असली चेहरा नहीं, वीडियो या स्क्रीन लग रहा है। अपना फ़ोन अपने चेहरे के सामने रखें और फिर से कोशिश करें।", "Ye asli chehra nahi, video ya screen lag raha hai. Apna phone apne chehre ke saamne rakhein aur dobara try karein."],
+  ["Please close the app fully, open it again and try again.", "कृपया ऐप पूरी तरह बंद करके फिर से खोलें और दोबारा कोशिश करें।", "Please app poori tarah band karke dobara kholein aur phir try karein."],
 ];

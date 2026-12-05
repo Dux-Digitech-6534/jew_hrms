@@ -123,6 +123,8 @@ r("a.passive", "audit", "Face and liveness", "Passive liveness score minimum", "
 r("a.live_heads", "audit", "Face and liveness", "Live face check reviewers (Dept Head side)", "", "json", "[]", legacy="conf:jew_hrms_live_check_heads", source="site_config jew_hrms_live_check_heads", levels="")
 r("a.live_hr", "audit", "Face and liveness", "Live face check reviewers (HR side)", "", "json", "[]", legacy="conf:jew_hrms_live_check_hr", source="site_config jew_hrms_live_check_hr", levels="")
 r("audit.live_check", "audit", "Face and liveness", "Live face check (blink) for everyone", "On = every employee does the live face scan (blink) on Mark In / Mark Out. Off = only employees ticked in Punch audit > Live check", "check", 0, source="liveness_service.rule_on · Employee.custom_live_face_check")
+r("audit.flash_check", "audit", "Face and liveness", "Screen colour check (stops video / screen replay)", "After the live scan the screen glows 3 random colours. A real face reflects them; a video played on another phone or laptop does not. Off / Flag only (written to the liveness log) / Block (punch refused)", "select", "Off", source="liveness_active.flash_mode", options=["Off", "Flag only", "Block"])
+r("a.flash_delta", "audit", "Face and liveness", "Screen colour check sensitivity", "Smallest colour change on the face that counts as a real face (higher = stricter)", "float", 0.01, source="liveness_active._flash_check", levels="")
 r("a.mock_acc", "audit", "Flags", "Mock GPS accuracy limit (m)", "A GPS point repeated exactly on another day with accuracy at or below this is fake GPS (blocked / flagged)", "float", 3, source="api.py _mock_gps_reason · punch_audit.py", levels="")
 r("a.mock_hard", "audit", "Flags", "Fake GPS: block accuracy at or below (m)", "Fake-location apps send an accuracy of 1 m; real phones report a few metres or more. A punch with accuracy at or below this is refused (0 = off)", "float", 1, source="api.py _mock_gps_reason", levels="CPE")
 r("a.speed", "audit", "Flags", "Too-fast travel (km/h)", "Two punches of one employee more than 5 km apart, faster than this speed, are flagged", "int", 150, source="punch_audit.py _compute_flags", levels="")
@@ -177,4 +179,6 @@ WIRED = {
 	# round 5 – punch security
 	"mark.server_time", "mark.phone_time_max", "mark.mock_gps", "audit.live_check", "a.mock_acc", "a.speed",
 	"a.mock_hard", "mark.device_days",
+	# round 6 – screen colour check
+	"audit.flash_check", "a.flash_delta",
 }
