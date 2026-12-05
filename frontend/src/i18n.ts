@@ -7,10 +7,11 @@ import { DICT_2 } from "./i18n-dict-2";
 import { DICT_3 } from "./i18n-dict-3";
 import { DICT_4 } from "./i18n-dict-4";
 import { DICT_5 } from "./i18n-dict-5";
+import { DICT_6 } from "./i18n-dict-6";
 
 export type Lang = "en" | "hi" | "hing";
 const STORE_KEY = "jew-lang";
-const ALL: Array<[string, string, string]> = [...DICT_1, ...DICT_2, ...DICT_3, ...DICT_4, ...DICT_5];
+const ALL: Array<[string, string, string]> = [...DICT_1, ...DICT_2, ...DICT_3, ...DICT_4, ...DICT_5, ...DICT_6];
 const clean = (s: string) => s.replace(/&amp;/g, "&").replace(/\s+/g, " ").trim();
 
 const HI = new Map<string, string>(), HING = new Map<string, string>(), HI_L = new Map<string, string>(), HING_L = new Map<string, string>();
@@ -77,6 +78,31 @@ const PATTERNS: Pat[] = [
   { re: /^Location not assigned\. Please contact your Dept Head \((.+)\)\.$/, hi: (m) => `लोकेशन असाइन नहीं है। कृपया अपने डिपार्टमेंट हेड (${m[1]}) से संपर्क करें।`, hing: (m) => `Location assign nahi hai. Please apne Dept Head (${m[1]}) se contact karein.` },
   { re: /^(\d+) pending$/i, hi: (m) => `${m[1]} लंबित`, hing: (m) => `${m[1]} pending` },
   { re: /^(\d+) On Duty$/, hi: (m) => `${m[1]} ऑन ड्यूटी`, hing: (m) => `${m[1]} On Duty` },
+  // ---- warnings with names / dates / numbers (5 Dec 2026)
+  { re: /^Outside assigned geofence\. Your GPS signal is weak \(about (\d+) m\)\. .*$/, hi: (m) => `तय दायरे (geofence) से बाहर। आपका GPS सिग्नल कमज़ोर है (लगभग ${m[1]} मीटर)। खुली जगह पर जाएँ, कुछ सेकंड रुकें और फिर से कोशिश करें।`, hing: (m) => `Geofence ke bahar. Aapka GPS signal kamzor hai (lagbhag ${m[1]} m). Khuli jagah par jaayein, kuch second rukein aur phir try karein.` },
+  { re: /^Sent to (.+) for approval\. You can mark attendance once it is approved\.$/, hi: (m) => `${m[1]} को मंज़ूरी के लिए भेजा गया। मंज़ूरी के बाद आप हाज़िरी लगा सकेंगे।`, hing: (m) => `${m[1]} ko approval ke liye bheja gaya. Approve hone ke baad aap attendance laga sakenge.` },
+  { re: /^Today's attendance was already resolved by HR \((.+)\)\.$/, hi: (m) => `आज की हाज़िरी HR पहले ही निपटा चुका है (${m[1]})।`, hing: (m) => `Aaj ki attendance HR pehle hi resolve kar chuka hai (${m[1]}).` },
+  { re: /^This day is already marked (.+)\.$/, hi: (m) => `इस दिन पहले से ${m[1]} लगा है।`, hing: (m) => `Is din pehle se ${m[1]} laga hai.` },
+  { re: /^Attendance could not be marked: (.+)$/, hi: (m) => `हाज़िरी नहीं लग पाई: ${m[1]}`, hing: (m) => `Attendance nahi lag payi: ${m[1]}` },
+  { re: /^Marked (Present|Half Day|Absent)\.$/, hi: (m) => `${m[1] === "Present" ? "उपस्थित" : m[1] === "Absent" ? "अनुपस्थित" : "हाफ़ डे"} लगाया गया।`, hing: (m) => `${m[1]} laga diya.` },
+  { re: /^Insufficient leave balance for (.+): (\S+) day\(s\) left after counting (\S+) day\(s\) you have already applied for and are waiting for approval\.$/, hi: (m) => `${m[1]} का बैलेंस कम है: मंज़ूरी के इंतज़ार वाले ${m[3]} दिन गिनने के बाद ${m[2]} दिन बचे हैं।`, hing: (m) => `${m[1]} ka balance kam hai: approval ke intezaar wale ${m[3]} din ginne ke baad ${m[2]} din bache hain.` },
+  { re: /^Casual Leave is limited to (\S+) days per month\. You already have (\S+) day\(s\) of Casual Leave this month; this (\S+)-day request would exceed that\.$/, hi: (m) => `कैज़ुअल लीव महीने में ${m[1]} दिन तक ही है। इस महीने आपकी ${m[2]} दिन की कैज़ुअल लीव पहले से है; यह ${m[3]} दिन का आवेदन सीमा से ज़्यादा हो जाएगा।`, hing: (m) => `Casual Leave mahine me ${m[1]} din tak hi hai. Is mahine aapki ${m[2]} din ki Casual Leave pehle se hai; ye ${m[3]} din ki request limit se zyada ho jayegi.` },
+  { re: /^Cancellation dates must be within the approved leave period \((\S+) to (\S+)\)\.$/, hi: (m) => `रद्द करने की तारीखें मंज़ूर छुट्टी (${m[1]} से ${m[2]}) के अंदर होनी चाहिए।`, hing: (m) => `Cancel ki dates approved leave (${m[1]} se ${m[2]}) ke andar honi chahiye.` },
+  { re: /^Cancel dates must be within the leave \((\S+) to (\S+)\)\.$/, hi: (m) => `रद्द करने की तारीखें छुट्टी (${m[1]} से ${m[2]}) के अंदर होनी चाहिए।`, hing: (m) => `Cancel ki dates leave (${m[1]} se ${m[2]}) ke andar honi chahiye.` },
+  { re: /^Leave cannot be back-dated more than (\d+) days\. Please contact HR\.$/, hi: (m) => `छुट्टी ${m[1]} दिन से ज़्यादा पीछे की तारीख की नहीं ली जा सकती। कृपया HR से संपर्क करें।`, hing: (m) => `Leave ${m[1]} din se zyada purani date ki nahi li ja sakti. Please HR se contact karein.` },
+  { re: /^Approved by Department Head — pending (.+)\.$/, hi: (m) => `डिपार्टमेंट हेड ने मंज़ूर किया — ${m[1]} बाकी।`, hing: (m) => `Dept Head ne approve kiya — ${m[1]} baaki.` },
+  { re: /^Already marked as (.+)\.$/, hi: (m) => `पहले से ${m[1]} लगा है।`, hing: (m) => `Pehle se ${m[1]} laga hai.` },
+  { re: /^Could not mark as (.+)\. The employee may not have enough (.+) balance\.$/, hi: (m) => `${m[1]} नहीं लग पाई। शायद कर्मचारी के पास ${m[2]} का बैलेंस कम है।`, hing: (m) => `${m[1]} nahi lag payi. Shayad employee ke paas ${m[2]} ka balance kam hai.` },
+  { re: /^Leave marked as (.+)\.$/, hi: (m) => `छुट्टी ${m[1]} के रूप में लगाई गई।`, hing: (m) => `Leave ${m[1]} ke roop me laga di.` },
+  { re: /^You have already used (\d+) (.+) requests this month\.$/, hi: (m) => `इस महीने आप ${m[1]} ${m[2]} अनुरोध पहले ही कर चुके हैं।`, hing: (m) => `Is mahine aap ${m[1]} ${m[2]} requests pehle hi kar chuke hain.` },
+  { re: /^You already have a (.+) application for this date\.$/, hi: (m) => `इस तारीख के लिए आपका ${m[1]} आवेदन पहले से है।`, hing: (m) => `Is date ke liye aapki ${m[1]} application pehle se hai.` },
+  { re: /^Your (.+) application \((\S+) to (\S+)\) has been submitted\.$/, hi: (m) => `आपका ${m[1]} आवेदन (${m[2]} से ${m[3]}) जमा हो गया है।`, hing: (m) => `Aapki ${m[1]} application (${m[2]} se ${m[3]}) submit ho gayi hai.` },
+  { re: /^Auto-cancelled: employee checked (in|out) on time at (\S+)\.$/, hi: (m) => `अपने आप रद्द: कर्मचारी ने ${m[2]} बजे समय पर चेक-${m[1] === "in" ? "इन" : "आउट"} किया।`, hing: (m) => `Apne aap cancel: employee ne ${m[2]} baje time par check-${m[1]} kiya.` },
+  { re: /^You checked (in|out) on time at (\S+), so your (Late Coming|Early Going) request for (\S+) was cancelled automatically\.$/, hi: (m) => `आपने ${m[2]} बजे समय पर चेक-${m[1] === "in" ? "इन" : "आउट"} किया, इसलिए ${m[4]} का आपका ${iw(m[3], 0)} अनुरोध अपने आप रद्द हो गया।`, hing: (m) => `Aapne ${m[2]} baje time par check-${m[1]} kiya, isliye ${m[4]} ki aapki ${m[3]} request apne aap cancel ho gayi.` },
+  { re: /^Auto-applied: (\d+)th late arrival this month \(more than (\d+) min after shift start\)\.$/, hi: (m) => `अपने आप लगा: इस महीने ${m[1]}वीं बार देर से पहुँचना (शिफ़्ट शुरू होने के ${m[2]} मिनट से ज़्यादा बाद)।`, hing: (m) => `Apne aap laga: is mahine ${m[1]}vi baar late arrival (shift start ke ${m[2]} min se zyada baad).` },
+  { re: /^Your Sunday attendance for (\S+) was changed from Present to Absent: absent on 4 consecutive Sundays \(Sunday rule\)\.$/, hi: (m) => `${m[1]} की आपकी रविवार की हाज़िरी उपस्थित से अनुपस्थित की गई: लगातार 4 रविवार अनुपस्थित (रविवार नियम)।`, hing: (m) => `${m[1]} ki aapki Sunday attendance Present se Absent ki gayi: lagatar 4 Sunday absent (Sunday rule).` },
+  { re: /^Half-day On Duty \((.+)\) \+ office for the other half: status changed from Half Day to Present\.$/, hi: (m) => `आधे दिन ऑन ड्यूटी (${m[1]}) + बाकी आधा दिन ऑफ़िस: स्थिति हाफ़ डे से उपस्थित की गई।`, hing: (m) => `Half-day On Duty (${m[1]}) + baaki aadha din office: status Half Day se Present kiya gaya.` },
+  { re: /^Sent to (.+)\.$/, hi: (m) => `${m[1]} को भेजा गया।`, hing: (m) => `${m[1]} ko bheja gaya.` },
 ];
 
 const lookup = (lang: Lang, key: string): string | null => {
