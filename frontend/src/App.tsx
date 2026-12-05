@@ -2354,7 +2354,7 @@ const guidedLiveScan = async (getVideo: () => HTMLVideoElement | null, steps: st
   const grab = (p: number, side: number, q: number) => { const f = regGrabFrame(vid(), side, q); if (f && frames.length < 85) frames.push({ f, p }); return f; };
   const TICK = 66;
   let lastTs = 0;
-  const read = (video: HTMLVideoElement): { faces: number; yaw: number; bl: number; br: number } => {
+  const read = (video: HTMLVideoElement | HTMLCanvasElement): { faces: number; yaw: number; bl: number; br: number } => {
     let ts = performance.now(); if (ts <= lastTs) ts = lastTs + 1; lastTs = ts;
     const r = lm.detectForVideo(video, ts);
     const faces = r?.faceLandmarks?.length || 0;
@@ -2392,15 +2392,28 @@ const guidedLiveScan = async (getVideo: () => HTMLVideoElement | null, steps: st
       // keep the last ~10 frames (~0.4 s, fewer pictures to upload and check), filmed as fast as the phone can (a blink lasts ~150 ms: the old 66 ms sleep often caught
       // only one half-closed frame and the server then missed the blink); when MediaPipe sees open -> both eyes closed ->
       // open again (short), those frames hold the blink
-      const ring: string[] = [];
+      // 5 Dec 2026: the picture is taken FIRST and MediaPipe checks THAT picture, so the frame in which the phone saw the eyes
+      // closed is exactly the frame the server gets (before, the photo was taken after the check, when the eyes had often
+      // opened again - the server then saw no blink). Frames stay as canvases (no JPEG per frame) and are encoded at the end,
+      // so the loop also runs faster and catches more of the short blink.
+      const ring: HTMLCanvasElement[] = [], spare: HTMLCanvasElement[] = [];
+      const snap = (v: HTMLVideoElement): HTMLCanvasElement | null => {
+        if (!v.videoWidth || !v.videoHeight) return null;
+        const scale = Math.min(1, 400 / Math.max(v.videoWidth, v.videoHeight));
+        const c = spare.pop() || document.createElement("canvas");
+        c.width = Math.round(v.videoWidth * scale); c.height = Math.round(v.videoHeight * scale);
+        c.getContext("2d")?.drawImage(v, 0, 0, c.width, c.height);
+        return c;
+      };
       let state: "wait" | "open" | "closed" = "wait", closedAt = 0, done = false;
       const t1 = Date.now();
       setText(GUIDE_PROMPTS.blink);
       while (Date.now() - t1 < 8000 && !done) {
         const v = vid();
-        const m = read(v);
-        const f = regGrabFrame(v, 400, 0.6);
-        if (f) { ring.push(f); if (ring.length > 10) ring.shift(); }
+        const c = snap(v);
+        if (!c) { await regSleepMs(8); continue; }
+        const m = read(c);
+        ring.push(c); if (ring.length > 10) spare.push(ring.shift() as HTMLCanvasElement);
         if (m.faces !== 1) { faceHint(m.faces); state = "wait"; }
         else {
           const frontal = Math.abs(m.yaw - base) < 0.08;
@@ -2412,7 +2425,7 @@ const guidedLiveScan = async (getVideo: () => HTMLVideoElement | null, steps: st
         }
         await regSleepMs(8);
       }
-      for (const f of ring) if (frames.length < 85) frames.push({ f, p });
+      for (const c of ring) if (frames.length < 85) frames.push({ f: c.toDataURL("image/jpeg", 0.6), p });
       if (done) { setText("Blink ✓"); for (let i = 0; i < 2; i += 1) { await regSleepMs(45); grab(p, 400, 0.6); } }
       // not seen: the frames still go to the server, which decides
     } else {

@@ -261,18 +261,22 @@ def _frame_metrics(rgb, prev_nbox=None, force_full=True):
 	}
 
 
-def _find_blink(cands, ear_b, ear_bl, ear_br, yaw_b, drop, recover, yaw_tol, max_closed, start_open=False):
+def _find_blink(cands, ear_b, ear_bl, ear_br, yaw_b, drop, recover, yaw_tol, max_closed, start_open=False, after=None, eye_margin=0.05):
 	"""cands = [(index, metrics)] in time order. A blink = on NEAR-FRONTAL frames only (a head turn bends the eye points and
 	looks like a blink), the eyes are open, then BOTH eyes close (each below its own open-eye level), for at most
 	`max_closed` frames in a row (a real blink is short - a photo with eyes shut or a long squint is not), then open again
 	within the next 3 frames. Returns the index of the first closed frame, or None.
 	start_open (guided app): the frames just BEFORE this step (phase 0, filmed only with open eyes) count as the open eyes
-	before the blink - the phone keeps a short ring of frames, so a blink right at its start had no open frame in front."""
+	before the blink - the phone keeps a short ring of frames, so a blink right at its start had no open frame in front.
+	after (guided app): the frames of the NEXT phase ("look straight again"). The phone stops the blink step as soon as it
+	sees the eyes open again, so the re-opened eyes are often only in those next frames - they count for "open again".
+	eye_margin: each eye must be below (drop + eye_margin) x its own open level (the average of both eyes below drop)."""
 	front = [(i, m) for i, m in cands if abs(m["yaw"] - yaw_b) <= yaw_tol]
+	tail = [m for i, m in (after or []) if abs(m["yaw"] - yaw_b) <= yaw_tol]
 
 	def closed(m):
-		return (m["ear"] < drop * ear_b and m.get("ear_l", m["ear"]) < (drop + 0.05) * ear_bl
-		        and m.get("ear_r", m["ear"]) < (drop + 0.05) * ear_br)
+		return (m["ear"] < drop * ear_b and m.get("ear_l", m["ear"]) < (drop + eye_margin) * ear_bl
+		        and m.get("ear_r", m["ear"]) < (drop + eye_margin) * ear_br)
 
 	def opened(m):
 		return m["ear"] >= recover * ear_b
@@ -288,7 +292,10 @@ def _find_blink(cands, ear_b, ear_bl, ear_br, yaw_b, drop, recover, yaw_tol, max
 			run = 1
 			while k + run < n and closed(front[k + run][1]):
 				run += 1
-			if seen_open and run <= max_closed and any(opened(front[j][1]) for j in range(k + run, min(n, k + run + 3))):
+			nxt = [front[j][1] for j in range(k + run, min(n, k + run + 3))]
+			if len(nxt) < 3:
+				nxt += tail[:3 - len(nxt)]
+			if seen_open and run <= max_closed and any(opened(x) for x in nxt):
 				return i
 			seen_open = False   # a long closed stretch needs fresh open eyes before the next try
 			k += run
@@ -298,7 +305,7 @@ def _find_blink(cands, ear_b, ear_bl, ear_br, yaw_b, drop, recover, yaw_tol, max
 
 
 def evaluate_steps(metrics, steps, yaw_delta=0.10, mirror=False, blink_drop=0.75, blink_recover=0.88, hold=1, min_valid_ratio=0.0,
-                   phases=None, blink_yaw_tol=0.07, blink_max_frames=7):
+                   phases=None, blink_yaw_tol=0.07, blink_max_frames=7, blink_eye_margin=0.05):
 	"""Pure function (unit-testable): did this per-frame metric series perform `steps` in order?
 	phases (guided app): one phase number per frame - 0 = look straight, 1..n = step n, n+1 = look straight again; each step
 	is then searched only in its own frames. Without phases every step is searched in the frames after the previous one.
@@ -330,8 +337,9 @@ def evaluate_steps(metrics, steps, yaw_delta=0.10, mirror=False, blink_drop=0.75
 	for k, step in enumerate(steps, 1):
 		later = [(i, m) for i, m in valid if phases[i] == k] if phases else [(i, m) for i, m in valid if i > pos]
 		if step == "blink":
+			after = [(i, m) for i, m in valid if phases[i] == k + 1] if phases else None
 			low = _find_blink(later, ear_b, ear_bl, ear_br, yaw_b, blink_drop, blink_recover, blink_yaw_tol, max(1, int(blink_max_frames)),
-			                  start_open=bool(phases) and k == 1)
+			                  start_open=bool(phases) and k == 1, after=after, eye_margin=blink_eye_margin)
 			if low is None:
 				return False, "blink_not_seen", {"step": step}
 			pos = max(pos, low)
@@ -443,11 +451,15 @@ def verify_active(employee, token, frames_json, scope="att"):
 			yaw_delta=_num("jew_hrms_liveness_yaw_delta", 0.10),
 			mirror=bool(frappe.conf.get("jew_hrms_liveness_turn_mirror")),
 			blink_drop=_num("jew_hrms_liveness_blink_drop", 0.75),
+			# 5 Dec 2026: re-open level 0.85 (was 0.88), head tolerance 0.10 (was 0.07), each eye < drop + 0.10 (was + 0.05) -
+			# replay of 719 logged scans: more real blinks pass, the "eyes closed below drop" rule itself is unchanged
+			blink_recover=_num("jew_hrms_liveness_blink_recover", 0.85),
 			hold=_num("jew_hrms_liveness_turn_hold", 1, int),
 			min_valid_ratio=_num("jew_hrms_liveness_min_valid_ratio", 0.0),
 			phases=phases,
-			blink_yaw_tol=_num("jew_hrms_liveness_blink_yaw_tol", 0.07),
+			blink_yaw_tol=_num("jew_hrms_liveness_blink_yaw_tol", 0.10),
 			blink_max_frames=_num("jew_hrms_liveness_blink_max_frames", 7, int),
+			blink_eye_margin=_num("jew_hrms_liveness_blink_eye_margin", 0.10),
 		)
 		enc_first, passive = None, None
 		full_checks = sum(1 for m in metrics if m and m.get("full"))
