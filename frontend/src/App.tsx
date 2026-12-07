@@ -1052,8 +1052,12 @@ function Dashboard({ data, open, caps, flash, session }: any) {
   const status = data?.attendance_status || {};
   const name = emp.employee_name || "Employee";
   const guarded = (allowed: boolean, next: View, message: string) => { if (!allowed) { flash("Not configured", message); return; } open(next); };
-  const checkedIn = status.status === "in" || t.status === "In";
+  // 7 Dec 2026: the card only knew "in", so after Mark Out (status "completed") or an HR-resolved day ("regularized")
+  // it said "Not marked / No check-in yet today" next to "Completed / 7h 4m"
+  const dayDone = status.status === "completed", hrDone = status.status === "regularized";
+  const checkedIn = !dayDone && !hrDone && (status.status === "in" || t.status === "In");
   const inLabel = status.in_time_label || formatTime(status.in_time);
+  const outLabel = status.out_time_label || formatTime(status.out_time);
   const leaveBal = (data?.leave_balance || []).reduce((a: number, b: any) => a + Number(b.unused_leaves || 0), 0);
   return <>
     <p className="eyebrow">Today overview</p>
@@ -1062,8 +1066,11 @@ function Dashboard({ data, open, caps, flash, session }: any) {
 
     <div className="card accent" style={{ marginTop: 15, display: "flex", alignItems: "center", gap: 12 }}>
       <div style={{ flex: 1 }}>
-        {checkedIn ? <Chip kind="ok" icon="check">Checked in</Chip> : <Chip kind="pend" icon="clock">Not marked</Chip>}
-        <div style={{ marginTop: 9, fontSize: 11.5, color: "var(--muted)" }}>{checkedIn && inLabel ? <>Since <span className="num cy">{inLabel}</span></> : "No check-in yet today"}</div>
+        {dayDone ? <Chip kind="ok" icon="check">Completed</Chip> : hrDone ? <Chip kind="ok" icon="check">Regularized</Chip> : checkedIn ? <Chip kind="ok" icon="check">Checked in</Chip> : <Chip kind="pend" icon="clock">Not marked</Chip>}
+        <div style={{ marginTop: 9, fontSize: 11.5, color: "var(--muted)" }}>{dayDone
+          ? <>{inLabel ? <>In at <span className="num cy">{inLabel}</span><span> · </span></> : null}Out at <span className="num cy">{outLabel || "--:--"}</span></>
+          : hrDone ? "Today’s attendance was already resolved by HR."
+          : checkedIn && inLabel ? <>Since <span className="num cy">{inLabel}</span></> : "No check-in yet today"}</div>
       </div>
       <div style={{ textAlign: "right" }}>
         <div className="mono" style={{ fontSize: 22, fontWeight: 600, color: "var(--cyan)", letterSpacing: "-.02em" }}>{status.working_hours || (status.in_time && status.out_time ? formatWorkingHours(status.in_time, status.out_time) : "—")}</div>
