@@ -53,4 +53,10 @@ export const DICT_5: Array<[string, string, string]> = [
   ["Keep your face in front of the phone and hold still", "चेहरा फ़ोन के सामने रखें और स्थिर रहें", "Chehra phone ke saamne rakhein aur hile nahi"],
   ["This looks like a video or a screen, not a live face. Hold your own phone in front of your face and try again.", "यह असली चेहरा नहीं, वीडियो या स्क्रीन लग रहा है। अपना फ़ोन अपने चेहरे के सामने रखें और फिर से कोशिश करें।", "Ye asli chehra nahi, video ya screen lag raha hai. Apna phone apne chehre ke saamne rakhein aur dobara try karein."],
   ["Please close the app fully, open it again and try again.", "कृपया ऐप पूरी तरह बंद करके फिर से खोलें और दोबारा कोशिश करें।", "Please app poori tarah band karke dobara kholein aur phir try karein."],
+  // 7 Dec 2026 smart-blink trial (live scan)
+  ["Face not seen clearly. Keep your face inside the frame, in good light, and try again.", "चेहरा साफ़ नहीं दिखा। चेहरा फ़्रेम के अंदर, अच्छी रोशनी में रखें और फिर से कोशिश करें।", "Chehra saaf nahi dikha. Chehra frame ke andar, achhi roshni mein rakhein aur dobara try karein."],
+  ["Internet is slow. Please check your connection and try again.", "इंटरनेट धीमा है। कृपया कनेक्शन जाँचें और फिर से कोशिश करें।", "Internet slow hai. Please connection check karein aur dobara try karein."],
+  ["Blink not seen. Close both eyes fully once, then open them", "पलक झपकना नहीं दिखा। दोनों आँखें एक बार पूरी बंद करें, फिर खोलें", "Blink nahi dikha. Dono aankhein ek baar poori band karein, phir kholein"],
+  ["Hold the phone at eye level and blink once", "फ़ोन आँखों की सीध में रखें और एक बार पलक झपकाएँ", "Phone aankhon ki seedh mein rakhein aur ek baar blink karein"],
+  ["Let's try once more - blink once when asked", "एक बार और कोशिश करते हैं - कहने पर एक बार पलक झपकाएँ", "Ek baar aur try karte hain - bolne par ek baar blink karein"],
 ];

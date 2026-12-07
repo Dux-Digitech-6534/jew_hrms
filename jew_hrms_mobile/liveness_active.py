@@ -167,6 +167,23 @@ def _ttl_for(scope):
 	return 300 if scope == "reg" else CHALLENGE_TTL
 
 
+SMART_TTL = 180
+
+
+def smart_for(employee):
+	"""7 Dec 2026 trial - "smart blink" for the employees listed in site_config jew_hrms_liveness_smart_employees
+	(list of Employee ids, or "*" for everyone): the app catches the blink with the person's own eye level, sends the
+	frames around the strongest eye-close, does not send a scan with no face / no challenge, retries once by itself,
+	and the challenge lives SMART_TTL seconds (slow upload). The server checks below are exactly the same for everyone."""
+	try:
+		ids = frappe.conf.get("jew_hrms_liveness_smart_employees") or []
+		if isinstance(ids, str):
+			ids = [x.strip() for x in ids.split(",")]
+		return bool(employee) and (employee in ids or "*" in ids)
+	except Exception:
+		return False
+
+
 # ---------------------------------------------------------------- lock-out
 # scope "att" = the employee's own attendance punches, "reg" = face registration of that employee by an admin
 # (separate counters, so enrolment mistakes never lock an employee out of marking attendance).
@@ -224,12 +241,13 @@ def new_challenge(employee, scope="att"):
 		colors = ["r", "g", "b"]
 		rng.shuffle(colors)
 	token = frappe.generate_hash(length=32)
-	ttl = _ttl_for(scope)
+	smart = scope == "att" and smart_for(employee)
+	ttl = max(_ttl_for(scope), SMART_TTL) if smart else _ttl_for(scope)
 	frappe.cache.set_value(
-		_challenge_key(token), {"employee": employee, "steps": steps, "at": time.time(), "scope": scope, "colors": colors}, expires_in_sec=ttl
+		_challenge_key(token), {"employee": employee, "steps": steps, "at": time.time(), "scope": scope, "colors": colors, "ttl": ttl}, expires_in_sec=ttl
 	)
 	return {"token": token, "steps": steps, "ttl": ttl, "guided": bool(_num("jew_hrms_liveness_guided", 1, int)),
-	        "flash": [FLASH_COLORS[c] for c in colors] if colors else None}
+	        "flash": [FLASH_COLORS[c] for c in colors] if colors else None, "smart": smart}
 
 
 def _consume(token, employee, scope="att"):
@@ -249,7 +267,7 @@ def _consume_data(token, employee, scope="att"):
 	frappe.cache.delete_value(key)
 	if data.get("employee") != employee or (data.get("scope") or "att") != scope:
 		return None
-	if time.time() - float(data.get("at") or 0) > _ttl_for(scope) + 5:
+	if time.time() - float(data.get("at") or 0) > float(data.get("ttl") or _ttl_for(scope)) + 5:
 		return None
 	return data
 

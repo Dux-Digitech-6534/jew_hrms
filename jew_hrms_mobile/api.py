@@ -757,6 +757,8 @@ def _attendance_status_payload(employee):
 		"out_time_label": checkout_label,
 		# the app films the live scan (turn head / blink) before Mark In / Out when this is true
 		"live_scan": _live_scan_for(employee.name),
+		# 7 Dec 2026 trial: the app's "smart blink" scan for the employees listed in site_config (see liveness_active.smart_for)
+		"live_scan_smart": _live_scan_smart_for(employee.name),
 	}
 
 
@@ -778,6 +780,14 @@ def _live_scan_for(employee_name):
 	try:
 		from jew_hrms_mobile import liveness_service
 		return bool(liveness_service.active_for(employee_name))
+	except Exception:
+		return False
+
+
+def _live_scan_smart_for(employee_name):
+	try:
+		from jew_hrms_mobile import liveness_active
+		return bool(liveness_active.smart_for(employee_name))
 	except Exception:
 		return False
 

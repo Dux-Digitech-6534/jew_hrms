@@ -1114,6 +1114,8 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
   // Speed: GPS fix started before the user taps Mark In/Out, and stage timings sent with the punch (stored in Punch audit).
   const prewarmRef = useRef<{ p: Promise<GeolocationCoordinates>; at: number } | null>(null);
   const tapRef = useRef(0); const camMsRef = useRef(0); const triesRef = useRef(0);
+  // smart-blink trial: one automatic re-scan per tap, run through the latest confirmVerify (fresh state)
+  const autoRetryRef = useRef(0); const confirmRef = useRef<(() => Promise<void>) | null>(null);
 
   useEffect(() => { setStatus(initialStatus || null); }, [initialStatus]);
   useEffect(() => {
@@ -1236,7 +1238,7 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
   const openVerify = (type: "IN" | "OUT") => {
     if (type === "IN" && !status?.can_mark_in) { flash("Attendance", !faceReady ? "Face not registered. Please contact admin." : !locationReady ? (status?.location_help || "Location not assigned. Please contact admin.") : "Mark In is not available now."); return; }
     if (type === "OUT" && !status?.can_mark_out) { flash("Attendance", !faceReady ? "Face not registered. Please contact admin." : !locationReady ? (status?.location_help || "Location not assigned. Please contact admin.") : "Mark Out is not available now."); return; }
-    tapRef.current = performance.now(); camMsRef.current = 0; triesRef.current = 0;
+    tapRef.current = performance.now(); camMsRef.current = 0; triesRef.current = 0; autoRetryRef.current = 0;
     setVerifyType(type);
   };
   const runActiveLiveness = async (challenge: any): Promise<any[]> => {
@@ -1246,6 +1248,18 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
       // MediaPipe watches the face live; if it cannot run on this phone the timed scan below takes over
       try { frames = await guidedLiveScan(getV, challenge.steps || [], setFaceStatus, 480); }
       catch (error) { if (!getV()) throw error; frames = null; }
+    }
+    if (!frames) frames = await liveFilmScan(getV, challenge.steps || [], setFaceStatus, 480);
+    setFaceStatus("Verifying live scan...");
+    return frames;
+  };
+  const runActiveLivenessSmart = async (challenge: any): Promise<any[]> => {
+    // smart-blink trial: same as above, with the guided scan in smart mode
+    const getV = () => (streamRef.current ? videoRef.current : null);
+    let frames: any[] | null = null;
+    if (challenge.guided) {
+      try { frames = await guidedLiveScan(getV, challenge.steps || [], setFaceStatus, 480, true); }
+      catch (error) { if (!getV() || cleanErrorMessage(error) === SMART_NO_FACE) throw error; frames = null; }
     }
     if (!frames) frames = await liveFilmScan(getV, challenge.steps || [], setFaceStatus, 480);
     setFaceStatus("Verifying live scan...");
@@ -1261,6 +1275,9 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
     // GPS runs in parallel with the photo (or was already pre-warmed) on every site - the punch never waits for it afterwards.
     // the whole site, or this employee's own live-check switch (status.live_scan from the server)
     const liveOn = isLiveScanSite() || Boolean(status?.live_scan);
+    // 7 Dec 2026 smart-blink trial - only for employees the server lists (status.live_scan_smart)
+    const smartRun = Boolean(status?.live_scan_smart);
+    let retryAfter = false;
     triesRef.current += 1;
     const tConfirm = performance.now();
     const usedPre = Boolean(prewarmFresh());
@@ -1272,13 +1289,24 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
       let challenge: any = null;
       if (liveOn) {
         const pre = challengeRef.current; challengeRef.current = null;
-        if (pre && pre.type === verifyType && Date.now() - pre.t < 40000) challenge = pre.c;
+        // smart: the server gives these challenges 180 s, so a prefetched one stays usable for 2 minutes
+        const reuseMs = smartRun && Number(pre?.c?.ttl || 0) >= 180 ? 120000 : 40000;
+        if (pre && pre.type === verifyType && Date.now() - pre.t < reuseMs) challenge = pre.c;
+        else if (smartRun) {
+          // smart: on a slow network do not fall back to a plain selfie (the server rejects it as "live scan required") -
+          // ask twice, else stop here with a clear message
+          for (let i = 0; i < 2 && !challenge; i += 1) {
+            try { challenge = await call(API.livenessStart, { type: verifyType }); } catch { challenge = null; if (i === 0) await regSleepMs(1200); }
+            if (cancelled()) return;
+          }
+          if (!challenge) throw new Error(SMART_SLOW_NET);
+        }
         else { try { challenge = await call(API.livenessStart, { type: verifyType }); } catch { challenge = null; } }
       }
       let liveFrames: any[] | null = null;
       if (challenge?.enabled) {
         if (challenge.locked) throw new Error(challenge.message || "Too many failed attempts. Please try again later.");
-        liveFrames = await runActiveLiveness(challenge);
+        liveFrames = await (smartRun && challenge.smart ? runActiveLivenessSmart(challenge) : runActiveLiveness(challenge));
         // screen colour check (only when the server asked for it): the screen glows the server's random colours
         if (liveFrames && Array.isArray(challenge.flash) && challenge.flash.length) liveFrames = [...liveFrames, ...(await flashScan(() => (streamRef.current ? videoRef.current : null), challenge.flash))];
       }
@@ -1361,11 +1389,18 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
         flash("Attendance", doneMsg);
         closeVerify();
         reloadAfterPunch();
+      } else if (smartRun && autoRetryRef.current < 1 && SMART_RETRY_RE.test(cleanErrorMessage(error))) {
+        // smart trial: the server missed the blink / lost the face - run ONE fresh scan by itself instead of showing a failure
+        autoRetryRef.current += 1;
+        retryAfter = true;
+        setFaceStatus(SMART_RETRY);
       } else {
         flash("Attendance failed", cleanErrorMessage(error));
       }
     } finally { if (!cancelled()) setSubmitting(false); }   // a dropped attempt must not unlock the newer one's button
+    if (retryAfter && !cancelled()) window.setTimeout(() => { if (!cancelled()) void confirmRef.current?.(); }, 1200);
   };
+  confirmRef.current = confirmVerify;
 
   const faceReady = status?.face_registered ?? status?.face_status?.registered ?? true;
   const locationReady = status?.location_assigned ?? ((status?.location_details?.assigned || status?.location_status?.assigned || 0) > 0);
@@ -1393,7 +1428,7 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
           <Chip kind="data" icon="clock">IST {nowText}</Chip>
         </div>
         <div style={{ marginTop: 16 }}>
-          <button className="btn ok" type="button" disabled={!cameraReady || submitting} onClick={() => { autoSubmitRef.current = true; void confirmVerify(); }}>
+          <button className="btn ok" type="button" disabled={!cameraReady || submitting} onClick={() => { autoSubmitRef.current = true; autoRetryRef.current = 0; void confirmVerify(); }}>
             <Ic name="check" /> {submitting ? "Verifying…" : !cameraReady ? "Starting camera…" : `Retry mark ${verifyType === "IN" ? "in" : "out"}`}
           </button>
         </div>
@@ -2356,6 +2391,15 @@ const GUIDE_PROMPTS: Record<string, string> = {
   blink: "Look straight and BLINK your eyes once",
 };
 type LiveFrame = { f: string; p: number };
+// 7 Dec 2026 "smart blink" trial (server flag status.live_scan_smart / challenge.smart, only for the employees HR lists):
+// texts shown by the phone instead of sending a scan the server would surely reject
+const SMART_NO_FACE = "Face not seen clearly. Keep your face inside the frame, in good light, and try again.";
+const SMART_SLOW_NET = "Internet is slow. Please check your connection and try again.";
+const SMART_HINT_1 = "Blink not seen. Close both eyes fully once, then open them";
+const SMART_HINT_2 = "Hold the phone at eye level and blink once";
+const SMART_RETRY = "Let's try once more - blink once when asked";
+// server live-scan failures where one automatic fresh scan usually passes (blink missed, face lost, token expired)
+const SMART_RETRY_RE = /blink was not seen|could not keep track of your face|face changed during the scan|look straight at the camera|live-scan session expired/i;
 
 // 5 Dec 2026 - screen colour check: the screen glows the colours the server picked (random order, sent with the
 // one-time challenge). A real face in front of the phone picks up that light; a video on another phone / laptop
@@ -2384,7 +2428,7 @@ const flashScan = async (getVideo: () => HTMLVideoElement | null, colors: string
   return out;
 };
 
-const guidedLiveScan = async (getVideo: () => HTMLVideoElement | null, steps: string[], setText: (text: string) => void, matchSide: number): Promise<LiveFrame[] | null> => {
+const guidedLiveScan = async (getVideo: () => HTMLVideoElement | null, steps: string[], setText: (text: string) => void, matchSide: number, smart = false): Promise<LiveFrame[] | null> => {
   const lm = await withTimeout(loadFaceLandmarker(), 12000);
   if (!lm) return null;   // MediaPipe not available on this phone / not loaded in time: the caller uses the timed scan
   const vid = () => { const v = getVideo(); if (!v) throw new Error("Camera stopped. Please try again."); return v; };
@@ -2412,14 +2456,20 @@ const guidedLiveScan = async (getVideo: () => HTMLVideoElement | null, steps: st
   // 0) look straight: 3 steady frontal frames with open eyes (speed: was 4 frames 220 ms apart)
   setText("Look straight at the camera");
   const yaws: number[] = [];
+  // smart: this person's own blink score with the eyes OPEN (people who look down at the phone / wear glasses never get
+  // below the fixed 0.3 / 0.45 limits, so the phone never saw "open" and never caught their blink)
+  const openLv: number[] = [];
+  const straightMs = smart ? 12000 : 7000, openMax = smart ? 0.55 : 0.45;
   let t = Date.now(), lastGrab = 0;
-  while (Date.now() - t < 7000 && yaws.length < 3) {
+  while (Date.now() - t < straightMs && yaws.length < 3) {
     const m = read(vid());
     if (m.faces !== 1) faceHint(m.faces);
     else if (Math.abs(m.yaw - 0.5) > 0.12) setText("Look straight at the camera");
-    else if (Math.max(m.bl, m.br) < 0.45 && Date.now() - lastGrab > 150) { grab(0, matchSide, 0.8); yaws.push(m.yaw); lastGrab = Date.now(); setText("Hold still…"); }
+    else if (Math.max(m.bl, m.br) < openMax && Date.now() - lastGrab > 150) { grab(0, matchSide, 0.8); yaws.push(m.yaw); openLv.push((m.bl + m.br) / 2); lastGrab = Date.now(); setText("Hold still…"); }
     await regSleepMs(TICK);
   }
+  // smart: no face at all in 12 s - the server would reject it (face_not_steady) and count a failure; say so here instead
+  if (smart && !yaws.length) throw new Error(SMART_NO_FACE);
   while (frames.length < 3) { grab(0, matchSide, 0.8); await regSleepMs(200); }
   const sorted = [...yaws].sort((a, b) => a - b);
   const base = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0.5;
@@ -2444,26 +2494,60 @@ const guidedLiveScan = async (getVideo: () => HTMLVideoElement | null, steps: st
         return c;
       };
       let state: "wait" | "open" | "closed" = "wait", closedAt = 0, done = false;
+      // smart (7 Dec 2026 trial): "closed" / "open" measured against THIS person's open-eye level, a little more head
+      // tolerance (the server allows 0.10), 12 s with a clearer hint after 5 s and 9 s, and if the phone still did not
+      // catch it the frames around the strongest eye-close are sent (not the last 10, which usually hold no blink).
+      // The phone only decides WHEN to send - the server's blink check is unchanged.
+      const lv = openLv.length ? [...openLv].sort((a, b) => a - b)[Math.floor(openLv.length / 2)] : 0.1;
+      const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
+      const closeAvg = clamp(lv + 0.25, 0.38, 0.7), closeMin = clamp(lv + 0.15, 0.28, 0.6), openMaxB = Math.max(0.3, lv + 0.12);
+      const yawTol = smart ? 0.1 : 0.08, limit = smart ? 12000 : 8000;
+      let prompt = GUIDE_PROMPTS.blink;
+      const keep = new Set<HTMLCanvasElement>();
+      let peak = -1, bestPre: HTMLCanvasElement[] = [], bestPost: HTMLCanvasElement[] = [], faceSeen = 0, loops = 0;
       const t1 = Date.now();
-      setText(GUIDE_PROMPTS.blink);
-      while (Date.now() - t1 < 8000 && !done) {
+      setText(prompt);
+      while (Date.now() - t1 < limit && !done) {
+        if (smart) {
+          const want = Date.now() - t1 > 9000 ? SMART_HINT_2 : Date.now() - t1 > 5000 ? SMART_HINT_1 : GUIDE_PROMPTS.blink;
+          if (want !== prompt) { prompt = want; setText(prompt); }
+        }
         const v = vid();
         const c = snap(v);
         if (!c) { await regSleepMs(8); continue; }
         const m = read(c);
-        ring.push(c); if (ring.length > 10) spare.push(ring.shift() as HTMLCanvasElement);
+        ring.push(c);
+        if (ring.length > 10) { const old = ring.shift() as HTMLCanvasElement; if (!keep.has(old)) spare.push(old); }
+        loops += 1;
         if (m.faces !== 1) { faceHint(m.faces); state = "wait"; }
         else {
-          const frontal = Math.abs(m.yaw - base) < 0.08;
-          const closed = m.bl > 0.5 && m.br > 0.5, open = m.bl < 0.3 && m.br < 0.3;
+          const frontal = Math.abs(m.yaw - base) < yawTol;
+          const closed = smart ? (m.bl + m.br) / 2 >= closeAvg && Math.min(m.bl, m.br) >= closeMin : m.bl > 0.5 && m.br > 0.5;
+          const open = smart ? Math.max(m.bl, m.br) <= openMaxB : m.bl < 0.3 && m.br < 0.3;
+          if (smart) {
+            faceSeen += 1;
+            const s = (m.bl + m.br) / 2;
+            if (frontal && s > peak + 0.02) {
+              for (const k of bestPre) keep.delete(k);
+              for (const k of bestPost) keep.delete(k);
+              peak = s; bestPre = ring.slice(-6); bestPost = [];
+              for (const k of bestPre) keep.add(k);
+            } else if (bestPre.length && bestPre.length + bestPost.length < 10) { bestPost.push(c); keep.add(c); }
+          }
           if (!frontal) { setText("Look straight at the camera, then blink"); state = "wait"; }
-          else if (state !== "closed" && open) { if (state === "wait") setText(GUIDE_PROMPTS.blink); state = "open"; }
+          else if (state !== "closed" && open) { if (state === "wait") setText(prompt); state = "open"; }
           else if (state === "open" && closed) { state = "closed"; closedAt = Date.now(); }
           else if (state === "closed" && open) { if (Date.now() - closedAt < 700) done = true; else state = "open"; }
         }
         await regSleepMs(8);
       }
-      for (const c of ring) if (frames.length < 85) frames.push({ f: c.toDataURL("image/jpeg", 0.6), p });
+      let sendRing = ring;
+      if (smart && !done) {
+        // hardly any face in the whole blink step: the server would reject it - say so on the phone instead
+        if (faceSeen < Math.max(3, loops * 0.4)) throw new Error(SMART_NO_FACE);
+        if (peak >= lv + 0.12 && bestPre.length + bestPost.length >= 8) sendRing = [...bestPre, ...bestPost];
+      }
+      for (const c of sendRing) if (frames.length < 85) frames.push({ f: c.toDataURL("image/jpeg", 0.6), p });
       if (done) { setText("Blink ✓"); for (let i = 0; i < 2; i += 1) { await regSleepMs(45); grab(p, 400, 0.6); } }
       // not seen: the frames still go to the server, which decides
     } else {
@@ -2489,14 +2573,16 @@ const guidedLiveScan = async (getVideo: () => HTMLVideoElement | null, steps: st
   const pEnd = steps.length + 1;
   const afterBlink = steps[steps.length - 1] === "blink";
   const need = afterBlink ? 2 : 4, gap = afterBlink ? 110 : 200, maxWait = afterBlink ? 2500 : 6000;
+  // smart: a bigger last picture (the server matches it with the first one - small 320 px frames caused "face changed")
+  const endSide = smart ? 400 : 320;
   let got = 0, lastE = 0;
   t = Date.now();
   while (Date.now() - t < maxWait && got < need) {
     const m = read(vid());
-    if (m.faces === 1 && Math.abs(m.yaw - base) < 0.06 && Date.now() - lastE > gap) { grab(pEnd, 320, 0.7); got += 1; lastE = Date.now(); }
+    if (m.faces === 1 && Math.abs(m.yaw - base) < 0.06 && Date.now() - lastE > gap) { grab(pEnd, endSide, 0.7); got += 1; lastE = Date.now(); }
     await regSleepMs(afterBlink ? 30 : TICK);
   }
-  if (got < 2) for (let i = got; i < 2; i += 1) { grab(pEnd, 320, 0.7); await regSleepMs(120); }
+  if (got < 2) for (let i = got; i < 2; i += 1) { grab(pEnd, endSide, 0.7); await regSleepMs(120); }
   return frames;
 };
 
