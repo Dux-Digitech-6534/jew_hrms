@@ -315,3 +315,13 @@ button,input,select,textarea{font:inherit}button{border:0;background:none;cursor
 
 .acal-manual{margin-top:10px;padding:9px 11px;border-radius:10px;background:var(--pend-bg);color:var(--text);font-size:12px;line-height:1.45}
 .acal-manual strong{font-weight:700}
+
+/* ---- 7 Dec 2026: header and bottom bar stay in place while the page scrolls ----
+   .shell's overflow-x:hidden made it its own scroll box, so the sticky header scrolled away with the page, and the
+   page's bounce / stretch at the top and bottom (Android, iPhone, the app's WebView) dragged both bars along.
+   The header is now fixed like the bottom bar, the content starts below it, and the page itself no longer bounces
+   (the app has its own pull-to-refresh). */
+html,body{overscroll-behavior-y:none}
+.shell{overflow-x:clip}
+.shell > .topbar{position:fixed;top:0;left:50%;transform:translateX(-50%);width:min(440px,100%)}
+.shell > .topbar + .ptr-wrap{padding-top:calc(60px + var(--safe-top))}
