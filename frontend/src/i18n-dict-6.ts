@@ -160,4 +160,10 @@ export const DICT_6: Array<[string, string, string]> = [
   ["Location not assigned", "लोकेशन असाइन नहीं है", "Location assign nahi hai"],
   ["Ask HR to assign an attendance geofence.", "HR से हाज़िरी के लिए लोकेशन (geofence) असाइन करवाएँ।", "HR se attendance ke liye location (geofence) assign karwayein."],
   ["No missing mark out found", "कोई छूटा हुआ मार्क आउट नहीं मिला", "Koi missing mark out nahi mila"],
+  // Shift duty - staff on rotating shifts, 2 Mark In / Mark Out a day, night shift marked out next morning (9 Dec 2026)
+  ["Shift done", "शिफ़्ट पूरी", "Shift poori"],
+  ["Shift done. You can mark in again for the next shift.", "शिफ़्ट पूरी हुई। अगली शिफ़्ट के लिए आप फिर से मार्क इन कर सकते हैं।", "Shift poori hui. Agli shift ke liye aap phir se Mark In kar sakte hain."],
+  ["Please mark out of your current shift first.", "पहले अपनी चल रही शिफ़्ट का मार्क आउट करें।", "Pehle apni chal rahi shift ka Mark Out karein."],
+  ["All shifts for today are already marked.", "आज की सभी शिफ़्ट पहले ही लग चुकी हैं।", "Aaj ki sabhi shifts pehle hi lag chuki hain."],
+  ["Auto-resolved: full hours completed (shift duty).", "अपने आप निपटा: पूरे घंटे हो गए (शिफ़्ट ड्यूटी)।", "Apne aap resolve: poore ghante ho gaye (shift duty)."],
 ];

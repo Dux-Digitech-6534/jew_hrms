@@ -62,6 +62,18 @@ r("mark.phone_time_max", "mark", "Punch time and GPS", "Block punch when phone t
 r("mark.mock_gps", "mark", "Punch time and GPS", "Fake (mock) GPS", "Block = refuse a punch whose GPS is the exact same point as on another day with a tiny accuracy (fake-location apps). Flag only = shown in Punch audit", "select", "Block", source="api.py _mock_gps_reason", options=["Block", "Flag only"])
 r("mark.device_days", "mark", "Punch time and GPS", "One phone = one employee (days)", "A phone another employee punched from in this many days cannot punch for someone else (0 = off). Set 0 for one employee to allow a shared phone", "int", 30, source="api.py _device_other_employee")
 r("mark.od_office", "mark", "Manual changes and regularization", "Half-day OD + office minimum hours", "This many office hours = Present", "float", 2, source="api.py:749")
+# 9 Dec 2026: staff on rotating 3 shifts (WTP pump / dosing operators). Set per Employee (or Project / Company) with an override.
+SHIFT_WORK_OPTIONS = ["Normal (office timing)", "Shift duty - 1 IN/OUT a day", "Shift duty - 2 IN/OUT a day"]
+r("mark.shift_work", "mark", "Shift duty (rotating shifts)", "Shift duty: Mark In / Mark Out per day",
+  "Normal = office staff: one Mark In and one Mark Out a day, checked against the office shift (late / early). "
+  "Shift duty = staff on rotating shifts (e.g. WTP pump / dosing operators): a night shift's Mark Out next morning closes the night's Mark In "
+  "and counts for the day the shift started; office timing (late / early) is not checked; the day is Present when the hours of all its shifts "
+  "reach the shift policy's Full Day hours (less the logout grace), Half Day from its Half Day hours, otherwise HR reviews it (Short Hours). "
+  "'2 IN/OUT a day' also allows a second Mark In and Mark Out on the same day",
+  "select", "Normal (office timing)", source="api.py _shift_pairs / _shift_state / _shift_after_out", options=SHIFT_WORK_OPTIONS)
+r("mark.night_out_hours", "mark", "Shift duty (rotating shifts)", "Night shift: Mark Out allowed up to (hours after Mark In)",
+  "Shift duty staff only. A Mark In from the previous day stays open for Mark Out this many hours (1 to 20); after that it is a missed "
+  "Mark Out and a new day starts with Mark In", "int", 14, source="api.py _night_out_hours")
 
 # ---------------- Sunday / holidays ----------------
 r("sun.default", "sunday", "Sunday default Present", "Sunday default Present", "A past Sunday with no record becomes Present", "check", 0, legacy="conf:jew_sunday_default_present", source="site_config jew_sunday_default_present")
@@ -182,4 +194,6 @@ WIRED = {
 	"a.mock_hard", "mark.device_days",
 	# round 6 – screen colour check
 	"audit.flash_check", "a.flash_delta", "a.screen_score",
+	# round 7 – shift duty (rotating shifts, 9 Dec 2026)
+	"mark.shift_work", "mark.night_out_hours",
 }

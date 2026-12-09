@@ -1055,7 +1055,9 @@ function Dashboard({ data, open, caps, flash, session }: any) {
   // 7 Dec 2026: the card only knew "in", so after Mark Out (status "completed") or an HR-resolved day ("regularized")
   // it said "Not marked / No check-in yet today" next to "Completed / 7h 4m"
   const dayDone = status.status === "completed", hrDone = status.status === "regularized";
-  const checkedIn = !dayDone && !hrDone && (status.status === "in" || t.status === "In");
+  // 9 Dec 2026 shift duty (HR Rules Center): one shift is finished and the next one can still be marked in today
+  const shiftDone = status.status === "shift_done";
+  const checkedIn = !dayDone && !hrDone && !shiftDone && (status.status === "in" || t.status === "In");
   const inLabel = status.in_time_label || formatTime(status.in_time);
   const outLabel = status.out_time_label || formatTime(status.out_time);
   const leaveBal = (data?.leave_balance || []).reduce((a: number, b: any) => a + Number(b.unused_leaves || 0), 0);
@@ -1066,8 +1068,8 @@ function Dashboard({ data, open, caps, flash, session }: any) {
 
     <div className="card accent" style={{ marginTop: 15, display: "flex", alignItems: "center", gap: 12 }}>
       <div style={{ flex: 1 }}>
-        {dayDone ? <Chip kind="ok" icon="check">Completed</Chip> : hrDone ? <Chip kind="ok" icon="check">Regularized</Chip> : checkedIn ? <Chip kind="ok" icon="check">Checked in</Chip> : <Chip kind="pend" icon="clock">Not marked</Chip>}
-        <div style={{ marginTop: 9, fontSize: 11.5, color: "var(--muted)" }}>{dayDone
+        {dayDone ? <Chip kind="ok" icon="check">Completed</Chip> : hrDone ? <Chip kind="ok" icon="check">Regularized</Chip> : shiftDone ? <Chip kind="ok" icon="check">Shift done</Chip> : checkedIn ? <Chip kind="ok" icon="check">Checked in</Chip> : <Chip kind="pend" icon="clock">Not marked</Chip>}
+        <div style={{ marginTop: 9, fontSize: 11.5, color: "var(--muted)" }}>{dayDone || shiftDone
           ? <>{inLabel ? <>In at <span className="num cy">{inLabel}</span><span> · </span></> : null}Out at <span className="num cy">{outLabel || "--:--"}</span></>
           : hrDone ? "Today’s attendance was already resolved by HR."
           : checkedIn && inLabel ? <>Since <span className="num cy">{inLabel}</span></> : "No check-in yet today"}</div>
@@ -1378,7 +1380,7 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
         // again) once today is settled - already punched, fully completed, or
         // HR-resolved. Only a genuinely still-open action stays for a retry.
         if (verifyType === "OUT") {
-          done = fresh?.status === "completed" || fresh?.status === "regularized";
+          done = fresh?.status === "completed" || fresh?.status === "regularized" || fresh?.status === "shift_done";
         } else {
           done = fresh?.status === "in" || fresh?.status === "completed" || fresh?.status === "regularized";
         }
@@ -1416,6 +1418,8 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
   const inLabel = status?.in_time_label || formatTime(status?.in_time);
   const outLabel = status?.out_time_label || formatTime(status?.out_time);
   const completed = status?.status === "completed";
+  const shiftDone = status?.status === "shift_done";   // shift duty: a shift is finished, the next one can be marked in
+  const shownDone = completed || shiftDone;
 
   if (verifyType) {
     return (
@@ -1445,11 +1449,11 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
 
   return (
     <div style={{ textAlign: "center" }}>
-      <div className="ring" style={{ background: completed ? "conic-gradient(var(--ok) 0deg 360deg)" : status?.status === "in" ? "conic-gradient(var(--iris) 0deg 246deg,var(--surface-3) 246deg 360deg)" : "conic-gradient(var(--surface-3) 0deg 360deg)" }}>
+      <div className="ring" style={{ background: shownDone ? "conic-gradient(var(--ok) 0deg 360deg)" : status?.status === "in" ? "conic-gradient(var(--iris) 0deg 246deg,var(--surface-3) 246deg 360deg)" : "conic-gradient(var(--surface-3) 0deg 360deg)" }}>
         <div className="in">
-          <div className="k">{completed ? "Out at" : status?.status === "in" ? "In at" : "Today"}</div>
-          <div className="v">{completed ? (outLabel || "--:--") : status?.status === "in" ? (inLabel || "--:--") : "--:--"}</div>
-          <div className="s">{completed ? (status?.working_hours || formatWorkingHours(status?.in_time, status?.out_time)) : status?.status_label || "Not marked yet"}</div>
+          <div className="k">{shownDone ? "Out at" : status?.status === "in" ? "In at" : "Today"}</div>
+          <div className="v">{shownDone ? (outLabel || "--:--") : status?.status === "in" ? (inLabel || "--:--") : "--:--"}</div>
+          <div className="s">{shownDone ? (status?.working_hours || formatWorkingHours(status?.in_time, status?.out_time)) : status?.status_label || "Not marked yet"}</div>
         </div>
       </div>
       <div className="facebox" style={{ marginTop: 18 }}>
@@ -1460,6 +1464,7 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
       {faceReady && locationReady && <p className="sub" style={{ marginTop: 4, fontSize: 11.5 }}>Your face photo, device and location are recorded to verify attendance.</p>}
       {!faceReady && caps?.can_self_register_face && <div style={{ marginTop: 12 }}><button className="btn" type="button" onClick={() => open?.("selfFace")}><Ic name="camera" /> {status?.face_status?.pending ? "Send a new face photo" : "Register my face"}</button></div>}
       {!completed && <div style={{ marginTop: 16 }}>
+        {shiftDone && <p className="sub" style={{ marginBottom: 10 }}>{status?.status_label}</p>}
         <button className={`btn ${nextType === "IN" ? "ok" : ""}`} type="button" disabled={!canUseAction} onClick={() => openVerify(nextType)}><Ic name="check" /> Verify &amp; mark {nextType === "IN" ? "in" : "out"}</button>
       </div>}
       {completed && <div style={{ marginTop: 14 }}><Chip kind="ok" icon="check">Attendance completed</Chip></div>}

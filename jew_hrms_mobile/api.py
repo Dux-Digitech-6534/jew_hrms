@@ -649,6 +649,178 @@ def _month_range(date_value=None):
 	return start, add_days(next_month, -1)
 
 
+# ---- Shift duty: staff on rotating 3 shifts (WTP pump / dosing operators) - 9 Dec 2026 ----------------------------------------
+# HR Rules Center "mark.shift_work" (override per Employee / Project / Company) and "mark.night_out_hours". Everyone on
+# "Normal (office timing)" - the default - gets 0 from _shift_pairs() and none of the shift-duty code below runs for them.
+# Shift duty: a session is a Mark In and the next Mark Out, and belongs to the day of its Mark In - a night shift's Mark Out
+# next morning closes the night's Mark In (up to night_out_hours after it). "2 IN/OUT a day" allows a second session on the
+# same day. Office timing (late / early) is not checked; the day is judged by the hours of all its sessions added up.
+SHIFT_WORK_NORMAL = "Normal (office timing)"
+SHIFT_WORK_PAIRS = {"Shift duty - 1 IN/OUT a day": 1, "Shift duty - 2 IN/OUT a day": 2}
+SHIFT_NIGHT_OUT_HOURS = 14
+
+
+def _shift_pairs(employee):
+	"""Sessions (Mark In + Mark Out) allowed per day for a shift-duty employee; 0 = normal office staff."""
+	if not employee:
+		return 0
+	try:
+		return SHIFT_WORK_PAIRS.get(str(_hr_rule("mark.shift_work", SHIFT_WORK_NORMAL, employee) or "").strip(), 0)
+	except Exception:
+		return 0
+
+
+def _night_out_hours(employee):
+	return min(max(cint(_hr_rule("mark.night_out_hours", SHIFT_NIGHT_OUT_HOURS, employee)) or SHIFT_NIGHT_OUT_HOURS, 1), 20)
+
+
+def _hm_label(minutes):
+	minutes = max(0, int(minutes or 0))
+	return "{0}h {1}m".format(minutes // 60, minutes % 60)
+
+
+def _day_regularization_resolved(employee, day):
+	"""HR already decided this day's Missing Mark regularization (same test as _today_regularization_resolved, any date)."""
+	if not frappe.db.exists("DocType", "JEW Attendance Regularization"):
+		return None
+	return frappe.db.get_value("JEW Attendance Regularization", {
+		"employee": employee, "attendance_date": getdate(day), "issue_type": ["in", MISSING_PUNCH_ISSUE_TYPES],
+		"status": ["not in", ["Pending", "Cancelled"]]}, ["name", "status"], as_dict=True)
+
+
+def _shift_state(employee, pairs=None):
+	"""Shift duty, right now: the open Mark In (today's, or last night's within night_out_hours), how many sessions were
+	started today, and the next punch (IN / OUT / None = all of today's sessions are done)."""
+	pairs = pairs or _shift_pairs(employee) or 1
+	now = now_datetime()
+	today_d = getdate(now)
+	window = timedelta(hours=_night_out_hours(employee))
+	since = min(datetime.combine(today_d, time.min), now - window)
+	rows = frappe.get_all("Employee Checkin", filters=[["employee", "=", employee], ["time", ">=", since], ["time", "<=", now]],
+	                      fields=["name", "log_type", "time"], order_by="time asc")
+	open_in = None
+	if rows and rows[-1].log_type == "IN":
+		t = get_datetime(rows[-1].time)
+		if getdate(t) == today_d or (now - t <= window and not _day_regularization_resolved(employee, getdate(t))):
+			open_in = t
+	ins_today = sum(1 for r in rows if r.log_type == "IN" and getdate(r.time) == today_d)
+	nxt = "OUT" if open_in else ("IN" if ins_today < pairs else None)
+	return {"pairs": pairs, "open_in": open_in, "ins_today": ins_today, "next": nxt}
+
+
+def _shift_day_summary(employee, day):
+	"""Shift duty: the sessions (Mark In -> next Mark Out) that STARTED on `day`; a night shift's Mark Out may fall on the
+	next morning (within night_out_hours). -> {sessions, minutes, first_in, last_out, open_in}"""
+	day = getdate(day)
+	window = timedelta(hours=_night_out_hours(employee))
+	start = datetime.combine(day, time.min)
+	rows = frappe.get_all("Employee Checkin", filters=[["employee", "=", employee], ["time", ">=", start], ["time", "<", start + timedelta(days=1) + window]],
+	                      fields=["log_type", "time"], order_by="time asc")
+	sessions, cur = [], None
+	for r in rows:
+		t = get_datetime(r.time)
+		if r.log_type == "IN":
+			if getdate(t) != day:
+				break   # the next day's first session - not this day's
+			cur = t
+		elif r.log_type == "OUT" and cur:
+			if getdate(t) == day or t - cur <= window:
+				sessions.append((cur, t))
+			cur = None
+	minutes = sum(int((b.replace(second=0, microsecond=0) - a.replace(second=0, microsecond=0)).total_seconds() // 60) for a, b in sessions)
+	return {"sessions": sessions, "minutes": max(0, minutes), "first_in": sessions[0][0] if sessions else cur,
+	        "last_out": sessions[-1][1] if sessions else None, "open_in": cur}
+
+
+def _shift_sequence(employee, requested, pairs):
+	st = _shift_state(employee, pairs)
+	nxt = st["next"]
+	if requested and requested != nxt:
+		if requested == "IN":
+			if st["open_in"]:
+				return None, "already_marked_in", "Please mark out of your current shift first."
+			return None, "already_marked_out", "All shifts for today are already marked."
+		return None, "mark_in_required", "Please mark in before marking out."
+	if nxt:
+		return nxt, None, None
+	return None, "already_marked_out", "All shifts for today are already marked."
+
+
+def _shift_policy_result(employee, policy, attendance_date):
+	"""Shift duty: no office-timing (late / early) checks. Hours = all sessions that started on the day (the policy break is
+	taken off once); full day = Full Day Minimum Hours less the logout grace; Half Day from Half Day Minimum Hours."""
+	s = _shift_day_summary(employee, attendance_date)
+	hours = round(max(0, s["minutes"] - int(policy.break_minutes or 0)) / 60.0, 2) if s["sessions"] else 0.0
+	full = flt(policy.full_day_minimum_hours or 8)
+	half = flt(policy.half_day_minimum_hours or 4)
+	full_ok = bool(s["sessions"]) and hours >= full - int(policy.get("attendance_logout_grace_minute") or 0) / 60.0
+	issues = []
+	if s["open_in"] and not s["sessions"]:
+		issues.append({"issue_type": "Missing Mark Out", "count": 1, "limit": 0, "action": "Regularization Required"})
+	elif s["sessions"] and not full_ok:
+		count = _issue_count(employee, "Short Hours", attendance_date) + 1
+		limit = int(policy.max_short_hours_allowed_per_month or 0)
+		action = policy.action_after_short_hours_limit or "Regularization Required"
+		issues.append({"issue_type": "Short Hours", "count": count, "limit": limit, "action": action if not limit or count > limit else "Warn Only",
+		               "working_hours": hours, "attendance_status": "Half Day / Short Hours" if hours >= half else "Absent / HR Review"})
+	blocked = any(i.get("action") == "Block Attendance" for i in issues)
+	return {"ok": not blocked, "policy": _policy_payload(policy), "issues": issues, "status": "Present" if not issues else "Regularization Pending",
+	        "working_hours": hours, "within_grace_window": full_ok, "shift_duty": True, "half_ok": bool(s["sessions"]) and hours >= half,
+	        "sessions": len(s["sessions"]), "od_half": "", "od_office_ok": False, "od_time": None, "od_full_cover": False}
+
+
+def _shift_update_attendance(employee, day, summary, policy_result):
+	"""Shift duty: a later session of the day updates the Attendance the first one created - times, hours, and a Half Day that
+	is now a full day. Only an app-made Present / Half Day is touched (never leave, a manual change or an HR decision)."""
+	fields = ["name", "status", "leave_type"] + (["jew_manual_by"] if frappe.db.has_column("Attendance", "jew_manual_by") else [])
+	att = frappe.db.get_value("Attendance", {"employee": employee, "attendance_date": getdate(day), "docstatus": 1}, fields, as_dict=True)
+	if not att or att.status not in ("Present", "Half Day") or att.get("leave_type") or att.get("jew_manual_by"):
+		return None
+	upd = {"working_hours": policy_result.get("working_hours") or 0}
+	if summary.get("first_in"):
+		upd["in_time"] = summary["first_in"]
+	if summary.get("last_out"):
+		upd["out_time"] = summary["last_out"]
+	status = _attendance_status_from_policy(policy_result)[0]
+	hr_decided = frappe.db.exists("JEW Attendance Regularization", {"employee": employee, "attendance_date": getdate(day),
+	                              "status": ["in", ["Marked Half Day", "Marked LWP", "Rejected"]]})
+	if att.status == "Half Day" and status == "Present" and not hr_decided:
+		upd.update({"status": "Present", "half_day_status": None})
+	frappe.db.set_value("Attendance", att.name, upd)
+	if upd.get("status"):
+		frappe.get_doc("Attendance", att.name).add_comment("Info", "Shift duty: the shifts of the day add up to a full day - status changed from Half Day to Present.")
+	return {"attendance": att.name, "status": upd.get("status") or att.status, "updated": True}
+
+
+def _shift_after_out(employee, out_doc, context=None):
+	"""Shift duty, after a Mark Out: judge the day the closed session started on (a night shift's Mark Out next morning belongs
+	to the night before) by the hours of all its sessions, raise or settle its Short Hours record, then create or update that
+	day's Attendance."""
+	out_t = get_datetime(out_doc.time)
+	last_in = frappe.db.sql("select time from `tabEmployee Checkin` where employee = %s and log_type = 'IN' and time < %s order by time desc limit 1",
+	                        (employee.name, out_t))
+	day = getdate(last_in[0][0]) if last_in else getdate(out_t)
+	shift = employee.get("default_shift")
+	summary = _shift_day_summary(employee.name, day)
+	pr = _evaluate_attendance_policy(employee.name, day, summary["first_in"], summary["last_out"], shift)
+	short = next((i for i in pr.get("issues", []) if i.get("issue_type") == "Short Hours"), None)
+	if short and short.get("action") != "Warn Only":
+		_create_regularization(employee.name, day, "Short Hours", summary["first_in"], summary["last_out"], pr.get("working_hours"),
+		                       short.get("action"), linked_employee_checkin=out_doc.name)
+	elif not short and pr.get("shift_duty") and frappe.db.exists("DocType", "JEW Attendance Regularization"):
+		# a later shift completed the day's hours: its own still-pending Short Hours record is settled
+		for name in frappe.get_all("JEW Attendance Regularization", filters={"employee": employee.name, "attendance_date": day,
+		                                                                     "issue_type": "Short Hours", "status": "Pending"}, pluck="name"):
+			frappe.db.set_value("JEW Attendance Regularization", name, {"status": "Approved as Present", "approved_by": "Administrator",
+			                    "remarks": "Auto-resolved: full hours completed (shift duty)."}, update_modified=False)
+	att = _ensure_attendance(employee.name, day, summary["first_in"], summary["last_out"], pr, shift)
+	if att.get("skipped") == "already_exists" and pr.get("shift_duty"):
+		att = _shift_update_attendance(employee.name, day, summary, pr) or att
+	if context is not None:
+		context.update({"shift_day": str(day), "shift_hours": pr.get("working_hours"), "attendance_result": att})
+	return pr
+
+
 def _attendance_sequence(employee, requested=None):
 	requested = (requested or "").upper().strip()
 	if requested and requested not in ("IN", "OUT"):
@@ -656,6 +828,9 @@ def _attendance_sequence(employee, requested=None):
 	resolved = _today_regularization_resolved(employee)
 	if resolved:
 		return None, "already_resolved", "Today's attendance was already resolved by HR ({0}).".format(resolved.status)
+	shift_pairs = _shift_pairs(employee)
+	if shift_pairs:
+		return _shift_sequence(employee, requested, shift_pairs)
 	rows = _today_checkins(employee)
 	has_in = any(row.log_type == "IN" for row in rows)
 	has_out = any(row.log_type == "OUT" for row in rows)
@@ -726,6 +901,30 @@ def _attendance_status_payload(employee):
 	can_mark_out = bool(face and (locations or loc_optional) and checkin and not checkout)
 	status = "completed" if completed else ("in" if checkin else "not_marked")
 	status_label = "Attendance completed" if completed else (f"Marked In at {checkin_label}" if checkin_label else "Not marked today")
+	shift_extra = {}
+	shift_pairs = _shift_pairs(employee.name)
+	if shift_pairs:
+		# shift duty (Rules Center "mark.shift_work"): up to 2 sessions a day, a night shift is marked out next morning.
+		# "shift_done" = a session is finished and the next one can still be marked in today.
+		st = _shift_state(employee.name, shift_pairs)
+		summ = _shift_day_summary(employee.name, today())
+		ready = bool(face and (locations or loc_optional))
+		can_mark_in, can_mark_out = ready and st["next"] == "IN", ready and st["next"] == "OUT"
+		if st["open_in"]:
+			checkin, checkout = st["open_in"], None
+			status = "in"
+			status_label = ("Marked In at {0}" if getdate(checkin) == getdate(today()) else "Marked In yesterday at {0}").format(checkin.strftime("%H:%M"))
+		elif st["ins_today"] and summ["sessions"]:
+			checkin, checkout = summ["first_in"], summ["last_out"]
+			status = "completed" if st["next"] is None else "shift_done"
+			status_label = "Attendance completed" if st["next"] is None else "Shift done. You can mark in again for the next shift."
+		else:
+			checkin, checkout = None, None
+			status, status_label = "not_marked", "Not marked today"
+		checkin_label = get_datetime(checkin).strftime("%H:%M") if checkin else None
+		checkout_label = get_datetime(checkout).strftime("%H:%M") if checkout else None
+		shift_extra = {"shift_duty": True, "shift_pairs": shift_pairs, "shifts_today": len(summ["sessions"]),
+		               "working_hours": _hm_label(summ["minutes"]) if summ["minutes"] else None}
 	if regularization:
 		can_mark_in = False
 		can_mark_out = False
@@ -759,6 +958,7 @@ def _attendance_status_payload(employee):
 		"live_scan": _live_scan_for(employee.name),
 		# 7 Dec 2026 trial: the app's "smart blink" scan for the employees listed in site_config (see liveness_active.smart_for)
 		"live_scan_smart": _live_scan_smart_for(employee.name),
+		**shift_extra,
 	}
 
 
@@ -1038,6 +1238,8 @@ def _evaluate_attendance_policy(employee, attendance_date=None, in_time=None, ou
 	if not policy:
 		return {"ok": False, "message": "Shift policy is not configured. Please contact HR/Admin.", "issues": [], "status": "Shift Policy Missing"}
 	attendance_date = getdate(attendance_date or today())
+	if _shift_pairs(employee):
+		return _shift_policy_result(employee, policy, attendance_date)   # shift duty: hours of the day's sessions, no office timing
 	issues = []
 	policy_shift_start = _parse_time(policy.shift_start_time, time(9, 30))
 	policy_shift_end = _parse_time(policy.shift_end_time, time(18, 30))
@@ -1272,6 +1474,11 @@ def _attendance_status_from_policy(policy_result):
 		return "Present", 0, 0  # no policy configured -> a completed checkout counts as Present
 	if not policy_result.get("ok"):
 		return None, 0, 0  # a "Block Attendance" issue -> leave for regularization / HR
+	if policy_result.get("shift_duty"):
+		# shift duty: full day's hours -> Present, Half Day hours -> Half Day, less -> HR decides (Short Hours record)
+		if policy_result.get("within_grace_window"):
+			return "Present", 0, 0
+		return ("Half Day", 0, 0) if policy_result.get("half_ok") else (None, 0, 0)
 	if policy_result.get("od_half") and policy_result.get("od_office_ok"):
 		return "Present", 0, 0      # half On Duty + office for the other half = a full day
 	issues = policy_result.get("issues") or []
@@ -1427,12 +1634,20 @@ def process_missing_attendance(days_back=None):
 		if c.shift:
 			e["shift"] = c.shift
 	summary = {"present": 0, "half_day": 0, "in_only_present": 0, "skipped": 0, "absent": 0}
+	shift_duty = {}
 	for (emp, d), v in days.items():
 		if not v["in"]:
 			continue
 		if frappe.db.exists("Attendance", {"employee": emp, "attendance_date": d, "docstatus": ["<", 2]}):
 			summary["skipped"] += 1
 			continue
+		if emp not in shift_duty:
+			shift_duty[emp] = _shift_pairs(emp)
+		if shift_duty[emp]:
+			# shift duty: the day's own sessions - a night shift's Mark Out falls on the next morning
+			sd = _shift_day_summary(emp, d)
+			if sd["sessions"]:
+				v["in"], v["out"] = sd["first_in"], sd["last_out"]
 		shift = v["shift"] or frappe.db.get_value("Employee", emp, "default_shift")
 		if v["out"]:
 			pr = _evaluate_attendance_policy(emp, d, v["in"], v["out"], shift)
@@ -1567,7 +1782,7 @@ def get_dashboard():
 			"date": today(),
 			"checkin": status["checkin"],
 			"checkout": status["checkout"],
-			"status": "Completed" if status["status"] == "completed" else ("In" if status["status"] == "in" else "Not Marked"),
+			"status": "Completed" if status["status"] == "completed" else ("In" if status["status"] == "in" else ("Shift done" if status["status"] == "shift_done" else "Not Marked")),
 		},
 		"attendance_status": status,
 		"shift": employee.get("default_shift"),
@@ -1758,11 +1973,19 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 		# below commits, then re-check the whole day with a fresh read - a second request waits here, then sees the first punch.
 		frappe.db.commit()
 		frappe.db.sql("select name from `tabEmployee` where name = %s for update", employee.name)
+		shift_pairs = _shift_pairs(employee.name)
+		if shift_pairs:
+			# shift duty (2 sessions a day / night shift marked out next morning): the fresh read must still allow this punch
+			_seq = _attendance_sequence(employee.name, log_type)
+			if not _seq[0]:
+				frappe.db.rollback()
+				_log_attendance_debug("duplicate_checkin_blocked", context)
+				return _fail(_seq[2], _seq[1])
 		punch_day = getdate(checkin_time)
-		duplicate = frappe.db.sql(
+		duplicate = (not shift_pairs) and (frappe.db.sql(
 			"select name from `tabEmployee Checkin` where employee = %s and log_type = %s and time >= %s and time < %s limit 1",
 			(employee.name, log_type, f"{punch_day} 00:00:00", f"{add_days(punch_day, 1)} 00:00:00"),
-		) or _attendance_sequence(employee.name, log_type)[1] in ("already_marked_in", "already_marked_out")
+		) or _attendance_sequence(employee.name, log_type)[1] in ("already_marked_in", "already_marked_out"))
 		if duplicate:
 			frappe.db.rollback()
 			_log_attendance_debug("duplicate_checkin_blocked", context)
@@ -1808,19 +2031,29 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 
 		status = _attendance_status_payload(employee)
 		policy_result = None
-		if log_type == "IN":
+		if log_type == "OUT" and shift_pairs:
+			# shift duty: the day the closed shift started on is judged by the hours of all its shifts (no office late / early)
+			try:
+				policy_result = _shift_after_out(employee, doc, context)
+				_log_attendance_debug("attendance_marked", context)
+			except Exception:
+				frappe.db.rollback()
+				context["exception"] = traceback.format_exc()
+				_log_attendance_debug("post_checkout_policy_failed", context)
+				frappe.log_error(context["exception"], "JEW HRMS shift-duty post-checkout failed")
+		if log_type == "IN" and not shift_pairs:
 			# Arrived on time although a Late Coming request exists for today -> that request is not needed any more.
 			try:
 				_auto_cancel_unneeded_late_coming(employee, status.get("in_time") or checkin_time)
 			except Exception:
 				frappe.log_error(frappe.get_traceback(), "JEW HRMS auto-cancel of unneeded Late Coming failed")
-		if log_type == "OUT":
+		if log_type == "OUT" and not shift_pairs:
 			# Left on time although an Early Going request exists for today -> that request is not needed any more.
 			try:
 				_auto_cancel_unneeded_late_early(employee, "Early Going", in_time=status.get("in_time"), out_time=status.get("out_time") or checkin_time)
 			except Exception:
 				frappe.log_error(frappe.get_traceback(), "JEW HRMS auto-cancel of unneeded Early Going failed")
-		if log_type == "OUT":
+		if log_type == "OUT" and not shift_pairs:
 			try:
 				policy_result = _evaluate_attendance_policy(employee.name, today(), status.get("in_time"), status.get("out_time"), employee.get("default_shift"))
 				# Issue types whose monthly ALLOWANCE (not just the over-limit case) needs a
@@ -1927,10 +2160,13 @@ def get_attendance_history(from_date=None, to_date=None, limit=500):
 	# Show the REAL time between IN and OUT (lunch / break is NOT cut from what the employee sees: 9:00 -> 18:04 = 9h 4m).
 	# Attendance.working_hours (net of the shift's break) stays untouched for the Full / Half Day rules; the net value is
 	# still sent as working_hours_net.
+	shift_emp = bool(_shift_pairs(employee.name))   # shift duty: IN -> OUT can hold a break between two shifts, show the worked hours
 	for a in attendance:
 		a["working_hours_net"] = a.get("working_hours")
 		try:
-			if a.get("in_time") and a.get("out_time"):
+			if shift_emp and a.get("working_hours"):
+				a["working_hours"] = _hm_label(round(flt(a["working_hours"]) * 60))
+			elif a.get("in_time") and a.get("out_time"):
 				t1 = get_datetime(a["in_time"]).replace(second=0, microsecond=0)
 				t2 = get_datetime(a["out_time"]).replace(second=0, microsecond=0)
 				mins = int((t2 - t1).total_seconds() // 60)
@@ -2055,9 +2291,13 @@ def get_attendance_calendar(employee=None, month=None):
 			return None
 		return "{0}h {1:02d}m".format(minutes // 60, minutes % 60) if minutes > 0 else None
 
+	shift_emp = bool(_shift_pairs(emp.name))
+
 	def worked_label(a, p):
 		# Show the real time between IN and OUT (what the employee sees: 10:00 -> 18:02 = 8h 02m). The break deduction stays inside
 		# Attendance.working_hours for the Full/Half Day rules; it is just not what the calendar shows as "Worked".
+		if shift_emp and a.working_hours:
+			return hours_label(a.working_hours)   # shift duty: first IN -> last OUT can hold the break between two shifts
 		try:
 			t_in = a.in_time or (p["in"] if p else None)
 			t_out = a.out_time or (p["out"] if p else None)

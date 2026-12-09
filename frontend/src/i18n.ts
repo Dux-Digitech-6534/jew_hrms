@@ -103,6 +103,9 @@ const PATTERNS: Pat[] = [
   { re: /^Your Sunday attendance for (\S+) was changed from Present to Absent: absent on 4 consecutive Sundays \(Sunday rule\)\.$/, hi: (m) => `${m[1]} की आपकी रविवार की हाज़िरी उपस्थित से अनुपस्थित की गई: लगातार 4 रविवार अनुपस्थित (रविवार नियम)।`, hing: (m) => `${m[1]} ki aapki Sunday attendance Present se Absent ki gayi: lagatar 4 Sunday absent (Sunday rule).` },
   { re: /^Half-day On Duty \((.+)\) \+ office for the other half: status changed from Half Day to Present\.$/, hi: (m) => `आधे दिन ऑन ड्यूटी (${m[1]}) + बाकी आधा दिन ऑफ़िस: स्थिति हाफ़ डे से उपस्थित की गई।`, hing: (m) => `Half-day On Duty (${m[1]}) + baaki aadha din office: status Half Day se Present kiya gaya.` },
   { re: /^Sent to (.+)\.$/, hi: (m) => `${m[1]} को भेजा गया।`, hing: (m) => `${m[1]} ko bheja gaya.` },
+  // attendance ring under "In at" (9 Dec 2026; "yesterday" = shift duty, a night shift marked out next morning)
+  { re: /^Marked In yesterday at (\d{1,2}:\d{2})$/, hi: (m) => `कल ${m[1]} बजे मार्क इन किया`, hing: (m) => `Kal ${m[1]} baje Mark In kiya` },
+  { re: /^Marked In at (\d{1,2}:\d{2})$/, hi: (m) => `${m[1]} बजे मार्क इन किया`, hing: (m) => `${m[1]} baje Mark In kiya` },
 ];
 
 const lookup = (lang: Lang, key: string): string | null => {
