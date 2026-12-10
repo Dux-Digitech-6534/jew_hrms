@@ -80,7 +80,18 @@ MESSAGES = {
 	"blink_not_seen": "Your blink was not seen clearly. Look straight at the camera, blink once normally, and try again.",
 	"screen_suspect": "This looks like a video or a screen, not a live face. Hold your own phone in front of your face and try again.",
 	"flash_missing": "Please close the app fully, open it again and try again.",
+	"blink_timing": "Blink only when the screen says BLINK NOW. Keep your eyes open until then, and try again.",
 }
+
+# 10 Dec 2026 - BLINK SIGNAL (no head turn / smile - HR's choice). The app first asks to keep the eyes open for a RANDOM time
+# chosen here (jew_hrms_liveness_cue_min_ms .. _max_ms), then shows "BLINK NOW" and accepts only a blink within
+# jew_hrms_liveness_cue_window_ms after it. Blinking again and again before the signal, or not blinking after it, fails the
+# attempt (counted for the lock-out). A recorded video blinks on its own timing and cannot follow a random signal.
+# site_config jew_hrms_liveness_blink_cue = 0 switches it off (the plain blink step as before).
+def _cue_settings():
+	lo = max(500, _num("jew_hrms_liveness_cue_min_ms", 1000, int))
+	hi = max(lo, _num("jew_hrms_liveness_cue_max_ms", 2500, int))
+	return lo, hi, max(1000, _num("jew_hrms_liveness_cue_window_ms", 2500, int))
 
 # 5 Dec 2026 - screen colour check (HR Rules Center "audit.flash_check": Off / Flag only / Block, per employee).
 # After the live scan the app lights the screen with 3 colours in a random order chosen here with the one-time
@@ -246,8 +257,14 @@ def new_challenge(employee, scope="att"):
 	frappe.cache.set_value(
 		_challenge_key(token), {"employee": employee, "steps": steps, "at": time.time(), "scope": scope, "colors": colors, "ttl": ttl}, expires_in_sec=ttl
 	)
-	return {"token": token, "steps": steps, "ttl": ttl, "guided": bool(_num("jew_hrms_liveness_guided", 1, int)),
-	        "flash": [FLASH_COLORS[c] for c in colors] if colors else None, "smart": smart}
+	out = {"token": token, "steps": steps, "ttl": ttl, "guided": bool(_num("jew_hrms_liveness_guided", 1, int)),
+	       "flash": [FLASH_COLORS[c] for c in colors] if colors else None, "smart": smart}
+	if scope == "att" and _num("jew_hrms_liveness_blink_cue", 1, int):
+		# random wait before every blink step's "BLINK NOW" signal (see _cue_settings)
+		lo, hi, window = _cue_settings()
+		out["blink_cues"] = [rng.randint(lo, hi) for s in steps if s == "blink"]
+		out["blink_window_ms"] = window
+	return out
 
 
 def _consume(token, employee, scope="att"):
@@ -521,6 +538,13 @@ def verify_active(employee, token, frames_json, scope="att"):
 		if isinstance(frames, list):
 			flash_frames = [x for x in frames if isinstance(x, dict) and "c" in x][:12]
 			frames = [x for x in frames if not (isinstance(x, dict) and "c" in x)]
+			# blink signal (10 Dec 2026): the app reports a blink before the signal (again and again) or none after it
+			cue_fail = next((str(x.get("cue")) for x in frames if isinstance(x, dict) and x.get("cue")), None)
+			frames = [x for x in frames if not (isinstance(x, dict) and "cue" in x)]
+			if cue_fail:
+				_record_failure(employee, scope)
+				base._log().info("site=%s emp=%s ACTIVE scope=%s steps=%s ok=False reason=blink_timing cue=%s frames=%s", site, employee, scope, steps, cue_fail, len(frames))
+				return _result(False, "liveness_failed", MESSAGES["blink_timing"], reason="blink_timing")
 		if not isinstance(frames, list) or len(frames) < MIN_FRAMES or len(frames) > MAX_FRAMES:
 			_record_failure(employee, scope)
 			base._log().info("site=%s emp=%s ACTIVE scope=%s steps=%s FAIL=bad_frame_count n=%s", site, employee, scope, steps, len(frames) if isinstance(frames, list) else "?")

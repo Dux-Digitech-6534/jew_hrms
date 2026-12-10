@@ -177,4 +177,9 @@ export const DICT_6: Array<[string, string, string]> = [
   ["You cannot decide this leave at its current stage.", "इस स्टेज पर आप यह छुट्टी तय नहीं कर सकते।", "Is stage par aap ye leave decide nahi kar sakte."],
   // someone else's face - look-alike check (10 Dec 2026)
   ["Someone else's face - your staff", "किसी और का चेहरा - आपकी टीम", "Kisi aur ka chehra - aapki team"],
+  // blink signal (10 Dec 2026)
+  ["Keep your eyes open and wait for the signal", "आँखें खुली रखें और संकेत का इंतज़ार करें", "Aankhen khuli rakhein aur signal ka intezaar karein"],
+  ["BLINK NOW", "अभी पलक झपकाएँ", "ABHI BLINK KAREIN"],
+  ["Too early - keep your eyes open and wait for the signal", "बहुत जल्दी - आँखें खुली रखें और संकेत का इंतज़ार करें", "Bahut jaldi - aankhen khuli rakhein aur signal ka intezaar karein"],
+  ["Blink only when the screen says BLINK NOW. Keep your eyes open until then, and try again.", "पलक तभी झपकाएँ जब स्क्रीन पर \"अभी पलक झपकाएँ\" आए। तब तक आँखें खुली रखें और फिर से कोशिश करें।", "Blink tabhi karein jab screen par \"ABHI BLINK KAREIN\" aaye. Tab tak aankhen khuli rakhein aur phir try karein."],
 ];

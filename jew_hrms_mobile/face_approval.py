@@ -169,6 +169,10 @@ def submit_self_face(employee, face_image, liveness_challenge=None, liveness_fra
     face_result = register_face(employee, face_image)
     if not face_result.get("ok"):
         return api._fail(face_result.get("message", "Face template could not be created."), face_result.get("code", "face_not_matched"), {"face": face_result})
+    # 10 Dec 2026: the same face may not be registered on two employees (see api._duplicate_face_refusal)
+    dup_msg = api._duplicate_face_refusal(employee, face_result.get("encoding"), face_image)
+    if dup_msg:
+        return api._fail(dup_msg, "duplicate_face")
     for old in frappe.get_all(DOCTYPE, filters={"employee": employee, "approval_status": PENDING}, pluck="name"):
         frappe.db.set_value(DOCTYPE, old, {"approval_status": "Replaced", "email_action_token": ""}, update_modified=False)
     doc = frappe.new_doc(DOCTYPE)

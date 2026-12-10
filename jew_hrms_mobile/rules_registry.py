@@ -62,6 +62,7 @@ r("mark.phone_time_max", "mark", "Punch time and GPS", "Block punch when phone t
 r("mark.mock_gps", "mark", "Punch time and GPS", "Fake (mock) GPS", "Block = refuse a punch whose GPS is the exact same point as on another day with a tiny accuracy (fake-location apps). Flag only = shown in Punch audit", "select", "Block", source="api.py _mock_gps_reason", options=["Block", "Flag only"])
 r("mark.device_days", "mark", "Punch time and GPS", "One phone = one employee (days)", "A phone another employee punched from in this many days cannot punch for someone else (0 = off). Set 0 for one employee to allow a shared phone", "int", 30, source="api.py _device_other_employee")
 r("mark.od_office", "mark", "Manual changes and regularization", "Half-day OD + office minimum hours", "This many office hours = Present", "float", 2, source="api.py:749")
+r("mark.min_out_minutes", "mark", "Punch time and GPS", "Mark Out only after (minutes from Mark In)", "Mark Out is refused until this many minutes after the Mark In it closes (stops marking IN and OUT together). 0 = off", "int", 30, source="api.py mark_attendance (MIN_OUT_MINUTES)")
 # 9 Dec 2026: staff on rotating 3 shifts (WTP pump / dosing operators). Set per Employee (or Project / Company) with an override.
 SHIFT_WORK_OPTIONS = ["Normal (office timing)", "Shift duty - 1 IN/OUT a day", "Shift duty - 2 IN/OUT a day"]
 r("mark.shift_work", "mark", "Shift duty (rotating shifts)", "Shift duty: Mark In / Mark Out per day",
@@ -144,6 +145,10 @@ r("audit.flash_check", "audit", "Face and liveness", "Screen colour check (stops
 # 10 Dec 2026: Vishnu Dangi's IN was marked on his phone with Vinayak Badodiya's face (0.57 to Vishnu, 0.27 to Vinayak)
 r("a.lookalike", "audit", "Face and liveness", "Someone else's face (look-alike check)", "Every punch face is also compared with the registered faces of all active employees. When it is clearly closer to ANOTHER employee than to the one punching (by the gap below): Block = punch refused, Flag only = punch allowed; the Dept Head is alerted in both. Off = not checked (e.g. twins: set Off for that employee)", "select", "Block", source="api.py _lookalike_other / mark_attendance", options=["Block", "Flag only", "Off"])
 r("a.lookalike_gap", "audit", "Face and liveness", "Look-alike gap", "How much closer (face distance) another employee's face must be than the employee's own before the look-alike check acts. Higher = fewer stops", "float", 0.15, source="api.py _lookalike_other", levels="")
+# 10 Dec 2026: anti-fraud Phase 1
+r("audit.fraud_mail", "audit", "Fraud mail", "Mail Dept Head + HR on caught tries", "Every caught bogus try mails the employee's Dept Head and HR with the scan photo, once a day per employee and kind. All catches = someone else's face, fake GPS, another employee's phone, live-scan lock-out (blink signal missed again and again), face far from the employee's usual, face already registered on another employee. Serious only = the first three + duplicate face. Off = no mail", "select", "All catches", source="api.py _fraud_alert", options=["All catches", "Serious only", "Off"], levels="")
+r("a.dup_face_block", "audit", "Fraud mail", "Registration: same face on another employee - refuse below", "A face being registered that is this close (face distance) to another active employee's registered face is refused (same person on two records / registering for someone else)", "float", 0.35, source="api.py _duplicate_face", levels="")
+r("a.dup_face_flag", "audit", "Fraud mail", "Registration: same face on another employee - mail below", "Closer than this (but not refused) = registration allowed, Dept Head + HR mailed to check in person", "float", 0.42, source="api.py _duplicate_face", levels="")
 r("a.screen_score", "audit", "Flags", "Photo / screen suspect: face score below", "Punch audit flags a punch whose live-scan face score (photo / video check) is below this. Real faces usually score above 1. Report only, never blocks", "float", 0, source="punch_audit.py _compute_flags", levels="")
 r("a.flash_delta", "audit", "Face and liveness", "Screen colour check sensitivity", "Smallest colour change on the face that counts as a real face (higher = stricter)", "float", 0.01, source="liveness_active._flash_check", levels="")
 r("a.mock_acc", "audit", "Flags", "Mock GPS accuracy limit (m)", "A GPS point repeated exactly on another day with accuracy at or below this is fake GPS (blocked / flagged)", "float", 3, source="api.py _mock_gps_reason · punch_audit.py", levels="")
@@ -208,4 +213,6 @@ WIRED = {
 	"appr.day_decision_hr",
 	# round 9 – someone else's face (look-alike check, 10 Dec 2026)
 	"a.lookalike", "a.lookalike_gap",
+	# round 10 – anti-fraud Phase 1 (10 Dec 2026)
+	"audit.fraud_mail", "a.dup_face_block", "a.dup_face_flag", "mark.min_out_minutes",
 }

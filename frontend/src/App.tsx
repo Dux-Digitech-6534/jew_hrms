@@ -1255,7 +1255,7 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
     let frames: any[] | null = null;
     if (challenge.guided) {
       // MediaPipe watches the face live; if it cannot run on this phone the timed scan below takes over
-      try { frames = await guidedLiveScan(getV, challenge.steps || [], setFaceStatus, 480); }
+      try { frames = await guidedLiveScan(getV, challenge.steps || [], setFaceStatus, 480, false, { cues: challenge.blink_cues, windowMs: challenge.blink_window_ms }); }
       catch (error) { if (!getV()) throw error; frames = null; }
     }
     if (!frames) frames = await liveFilmScan(getV, challenge.steps || [], setFaceStatus, 480);
@@ -1267,7 +1267,7 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
     const getV = () => (streamRef.current ? videoRef.current : null);
     let frames: any[] | null = null;
     if (challenge.guided) {
-      try { frames = await guidedLiveScan(getV, challenge.steps || [], setFaceStatus, 480, true); }
+      try { frames = await guidedLiveScan(getV, challenge.steps || [], setFaceStatus, 480, true, { cues: challenge.blink_cues, windowMs: challenge.blink_window_ms }); }
       catch (error) { if (!getV() || cleanErrorMessage(error) === SMART_NO_FACE) throw error; frames = null; }
     }
     if (!frames) frames = await liveFilmScan(getV, challenge.steps || [], setFaceStatus, 480);
@@ -2420,7 +2420,11 @@ const GUIDE_PROMPTS: Record<string, string> = {
   turn_right: "Turn your head slowly to your RIGHT",
   blink: "Look straight and BLINK your eyes once",
 };
-type LiveFrame = { f: string; p: number };
+type LiveFrame = { f: string; p: number; cue?: string };
+// 10 Dec 2026 blink signal: keep the eyes open for a random time chosen by the server, then blink right after "BLINK NOW"
+const CUE_WAIT = "Keep your eyes open and wait for the signal";
+const CUE_NOW = "BLINK NOW";
+const CUE_EARLY = "Too early - keep your eyes open and wait for the signal";
 // 7 Dec 2026 "smart blink" trial (server flag status.live_scan_smart / challenge.smart, only for the employees HR lists):
 // texts shown by the phone instead of sending a scan the server would surely reject
 const SMART_NO_FACE = "Face not seen clearly. Keep your face inside the frame, in good light, and try again.";
@@ -2458,7 +2462,9 @@ const flashScan = async (getVideo: () => HTMLVideoElement | null, colors: string
   return out;
 };
 
-const guidedLiveScan = async (getVideo: () => HTMLVideoElement | null, steps: string[], setText: (text: string) => void, matchSide: number, smart = false): Promise<LiveFrame[] | null> => {
+const guidedLiveScan = async (getVideo: () => HTMLVideoElement | null, steps: string[], setText: (text: string) => void, matchSide: number, smart = false,
+                              cue?: { cues?: number[]; windowMs?: number }): Promise<LiveFrame[] | null> => {
+  let blinkNo = 0;
   const lm = await withTimeout(loadFaceLandmarker(), 12000);
   if (!lm) return null;   // MediaPipe not available on this phone / not loaded in time: the caller uses the timed scan
   const vid = () => { const v = getVideo(); if (!v) throw new Error("Camera stopped. Please try again."); return v; };
@@ -2531,52 +2537,91 @@ const guidedLiveScan = async (getVideo: () => HTMLVideoElement | null, steps: st
       const lv = openLv.length ? [...openLv].sort((a, b) => a - b)[Math.floor(openLv.length / 2)] : 0.1;
       const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
       const closeAvg = clamp(lv + 0.25, 0.38, 0.7), closeMin = clamp(lv + 0.15, 0.28, 0.6), openMaxB = Math.max(0.3, lv + 0.12);
-      const yawTol = smart ? 0.1 : 0.08, limit = smart ? 12000 : 8000;
-      let prompt = GUIDE_PROMPTS.blink;
+      const yawTol = smart ? 0.1 : 0.08;
+      const isClosed = (m: { bl: number; br: number }) => (smart ? (m.bl + m.br) / 2 >= closeAvg && Math.min(m.bl, m.br) >= closeMin : m.bl > 0.5 && m.br > 0.5);
+      const isOpen = (m: { bl: number; br: number }) => (smart ? Math.max(m.bl, m.br) <= openMaxB : m.bl < 0.3 && m.br < 0.3);
+      // 10 Dec 2026 BLINK SIGNAL (server sends a random wait per blink step): eyes open until "BLINK NOW", then blink within the
+      // window. A blink before the signal restarts the wait once; a second one ends the attempt ("early"). No blink at all
+      // after two signals ends it too ("late"). The server counts both as failures (lock-out + mail to Dept Head / HR).
+      const cueList = cue?.cues || [];
+      const myCue = cueList.length ? cueList[Math.min(blinkNo, cueList.length - 1)] : 0;
+      blinkNo += 1;
+      const winMs = cue?.windowMs || 2500;
+      let early = 0;
+      const waitSignal = async (ms: number): Promise<boolean> => {
+        setText(CUE_WAIT);
+        let tW = Date.now(), wasClosed = false;
+        while (Date.now() - tW < ms) {
+          const m = read(vid());
+          if (m.faces !== 1) faceHint(m.faces);
+          else {
+            const cl = isClosed(m);
+            if (cl && !wasClosed) { early += 1; if (early >= 2) return false; setText(CUE_EARLY); tW = Date.now(); }
+            wasClosed = cl;
+          }
+          await regSleepMs(30);
+        }
+        try { (navigator as any).vibrate?.(80); } catch { /* not every phone vibrates */ }
+        return true;
+      };
+      let prompt = myCue ? CUE_NOW : GUIDE_PROMPTS.blink;
       const keep = new Set<HTMLCanvasElement>();
       let peak = -1, bestPre: HTMLCanvasElement[] = [], bestPost: HTMLCanvasElement[] = [], faceSeen = 0, loops = 0;
-      const t1 = Date.now();
-      setText(prompt);
-      while (Date.now() - t1 < limit && !done) {
-        if (smart) {
-          const want = Date.now() - t1 > 9000 ? SMART_HINT_2 : Date.now() - t1 > 5000 ? SMART_HINT_1 : GUIDE_PROMPTS.blink;
-          if (want !== prompt) { prompt = want; setText(prompt); }
+      let cueFail = "";
+      for (let round = 0; round < (myCue ? 2 : 1) && !done; round += 1) {
+        if (myCue) {
+          if (!(await waitSignal(round === 0 ? myCue : Math.max(800, Math.round(myCue * 0.6))))) { cueFail = "early"; break; }
+          // only what happens AFTER the signal counts
+          for (const old of ring) spare.push(old);
+          ring.length = 0; keep.clear(); peak = -1; bestPre = []; bestPost = []; state = "wait";
         }
-        const v = vid();
-        const c = snap(v);
-        if (!c) { await regSleepMs(8); continue; }
-        const m = read(c);
-        ring.push(c);
-        if (ring.length > 10) { const old = ring.shift() as HTMLCanvasElement; if (!keep.has(old)) spare.push(old); }
-        loops += 1;
-        if (m.faces !== 1) { faceHint(m.faces); state = "wait"; }
-        else {
-          const frontal = Math.abs(m.yaw - base) < yawTol;
-          const closed = smart ? (m.bl + m.br) / 2 >= closeAvg && Math.min(m.bl, m.br) >= closeMin : m.bl > 0.5 && m.br > 0.5;
-          const open = smart ? Math.max(m.bl, m.br) <= openMaxB : m.bl < 0.3 && m.br < 0.3;
-          if (smart) {
-            faceSeen += 1;
-            const s = (m.bl + m.br) / 2;
-            if (frontal && s > peak + 0.02) {
-              for (const k of bestPre) keep.delete(k);
-              for (const k of bestPost) keep.delete(k);
-              peak = s; bestPre = ring.slice(-6); bestPost = [];
-              for (const k of bestPre) keep.add(k);
-            } else if (bestPre.length && bestPre.length + bestPost.length < 10) { bestPost.push(c); keep.add(c); }
+        const t1 = Date.now();
+        const limit = myCue ? winMs : (smart ? 12000 : 8000);
+        setText(prompt);
+        while (Date.now() - t1 < limit && !done) {
+          if (smart && !myCue) {
+            const want = Date.now() - t1 > 9000 ? SMART_HINT_2 : Date.now() - t1 > 5000 ? SMART_HINT_1 : GUIDE_PROMPTS.blink;
+            if (want !== prompt) { prompt = want; setText(prompt); }
           }
-          if (!frontal) { setText("Look straight at the camera, then blink"); state = "wait"; }
-          else if (state !== "closed" && open) { if (state === "wait") setText(prompt); state = "open"; }
-          else if (state === "open" && closed) { state = "closed"; closedAt = Date.now(); }
-          else if (state === "closed" && open) { if (Date.now() - closedAt < 700) done = true; else state = "open"; }
+          const v = vid();
+          const c = snap(v);
+          if (!c) { await regSleepMs(8); continue; }
+          const m = read(c);
+          ring.push(c);
+          if (ring.length > 10) { const old = ring.shift() as HTMLCanvasElement; if (!keep.has(old)) spare.push(old); }
+          loops += 1;
+          if (m.faces !== 1) { faceHint(m.faces); state = "wait"; }
+          else {
+            const frontal = Math.abs(m.yaw - base) < yawTol;
+            const closed = isClosed(m);
+            const open = isOpen(m);
+            if (smart) {
+              faceSeen += 1;
+              const s = (m.bl + m.br) / 2;
+              if (frontal && s > peak + 0.02) {
+                for (const k of bestPre) keep.delete(k);
+                for (const k of bestPost) keep.delete(k);
+                peak = s; bestPre = ring.slice(-6); bestPost = [];
+                for (const k of bestPre) keep.add(k);
+              } else if (bestPre.length && bestPre.length + bestPost.length < 10) { bestPost.push(c); keep.add(c); }
+            }
+            if (!frontal) { setText("Look straight at the camera, then blink"); state = "wait"; }
+            else if (state !== "closed" && open) { if (state === "wait") setText(prompt); state = "open"; }
+            else if (state === "open" && closed) { state = "closed"; closedAt = Date.now(); }
+            else if (state === "closed" && open) { if (Date.now() - closedAt < 700) done = true; else state = "open"; }
+          }
+          await regSleepMs(8);
         }
-        await regSleepMs(8);
       }
+      if (cueFail) { frames.push({ f: "", p, cue: cueFail }); return frames; }
       let sendRing = ring;
       if (smart && !done) {
         // hardly any face in the whole blink step: the server would reject it - say so on the phone instead
         if (faceSeen < Math.max(3, loops * 0.4)) throw new Error(SMART_NO_FACE);
         if (peak >= lv + 0.12 && bestPre.length + bestPost.length >= 8) sendRing = [...bestPre, ...bestPost];
       }
+      // signal given twice and the eyes never even started to close after it: no blink at the signal
+      if (myCue && !done && !(smart && peak >= lv + 0.12)) { frames.push({ f: "", p, cue: "late" }); return frames; }
       for (const c of sendRing) if (frames.length < 85) frames.push({ f: c.toDataURL("image/jpeg", 0.6), p });
       if (done) { setText("Blink ✓"); for (let i = 0; i < 2; i += 1) { await regSleepMs(45); grab(p, 400, 0.6); } }
       // not seen: the frames still go to the server, which decides

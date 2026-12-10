@@ -179,7 +179,7 @@ def _attendance_logger():
 # (latitude, longitude, GPS accuracy, nearest site, distance) and why.
 PUNCH_REJECT_STAGES = {"geofence_failed", "location_not_assigned", "face_template_missing", "face_verification_failed",
 	"face_image_missing", "liveness_failed", "attendance_sequence_blocked", "inactive_employee", "employee_resolution_failed",
-	"duplicate_checkin_blocked", "phone_time_mismatch", "mock_gps_blocked", "shared_device_blocked"}
+	"duplicate_checkin_blocked", "phone_time_mismatch", "mock_gps_blocked", "shared_device_blocked", "lookalike_blocked", "out_too_soon"}
 # Mark In / Mark Out is refused when the phone clock differs from the server clock by more than this many seconds
 # (phone date / time set by hand to hide coming late or leaving early).
 PHONE_TIME_MAX_DIFF_SECONDS = 300
@@ -612,6 +612,219 @@ def _alert_dept_head(employee_doc, title, message):
 		frappe.db.commit()
 	except Exception:
 		frappe.log_error(title="JEW HRMS dept head alert failed", message=traceback.format_exc())
+
+
+# ---- Fraud mail (10 Dec 2026) --------------------------------------------------------------------------------------------------
+# Every caught bogus try (someone else's face, fake GPS, someone else's phone, blink-signal lock-out, a face far from the
+# employee's usual, a face already registered on another employee) mails the employee's Dept Head AND HR, with the scan
+# photo, at most once a day per employee and kind. Rules Center "audit.fraud_mail": All catches / Serious only / Off.
+FRAUD_KINDS = {
+	"other_face": "Someone else's face",
+	"fake_gps": "Fake GPS location",
+	"shared_phone": "Another employee's phone",
+	"scan_lockout": "Live scan failed again and again (possible video / photo)",
+	"face_unusual": "Face far from this employee's usual",
+	"duplicate_face": "Face already registered on another employee",
+}
+FRAUD_SERIOUS = {"other_face", "fake_gps", "shared_phone", "duplicate_face"}
+FACE_UNUSUAL_GAP = 0.15        # face match this much above the employee's own median = "face_unusual" mail (never blocks)
+MIN_OUT_MINUTES = 30           # Rules Center "mark.min_out_minutes": Mark Out only this long after the Mark In
+DUP_FACE_BLOCK = 0.35          # registration: another employee's face this close = refused (Rules Center "a.dup_face_block")
+DUP_FACE_FLAG = 0.42           # registration: this close = allowed, Dept Head + HR mailed to check (Rules Center "a.dup_face_flag")
+
+
+def _duplicate_face(employee, encoding):
+	"""Registration: (other employee, distance, "block" / "flag") when this face is already registered for ANOTHER active
+	employee, else None."""
+	try:
+		import numpy as np
+		ids, matrix = _registered_face_matrix()
+		if matrix is None or encoding is None:
+			return None
+		d = np.linalg.norm(matrix - np.array(encoding, dtype="float64"), axis=1)
+		best, best_d = None, None
+		for i in np.argsort(d):
+			if ids[i] != employee:
+				best, best_d = ids[i], float(d[i])
+				break
+		if best is None:
+			return None
+		if best_d < flt(_hr_rule("a.dup_face_block", DUP_FACE_BLOCK)):
+			return best, round(best_d, 4), "block"
+		if best_d < flt(_hr_rule("a.dup_face_flag", DUP_FACE_FLAG)):
+			return best, round(best_d, 4), "flag"
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "JEW HRMS duplicate face check failed")
+	return None
+
+
+def _duplicate_face_refusal(employee, encoding, photo=None):
+	"""None = go on registering. A message (str) = refuse it. Mails the Dept Head + HR either way when the face is close."""
+	dup = _duplicate_face(employee, encoding)
+	if not dup:
+		return None
+	other, dist, action = dup
+	other_name = frappe.db.get_value("Employee", other, "employee_name") or other
+	try:
+		emp_doc = frappe.get_doc("Employee", employee)
+		_fraud_alert(emp_doc, "duplicate_face", "Face registration for this employee: the face is {0} to the registered face of {1} ({2}) - the same person "
+		             "may be on two employee records, or one person is registering for another.".format(
+		                 "almost identical" if action == "block" else "very close", other_name, other) + (" Registration REFUSED." if action == "block" else ""),
+		             refused=(action == "block"), photo=photo, details={"Face distance": dist, "Registered by": frappe.session.user})
+	except Exception:
+		pass
+	if action == "block":
+		return "This face is already registered for {0}. One person can have only one employee face. Please contact HR.".format(other_name)
+	return None
+
+
+def _fraud_photo_bytes(image):
+	"""base64 / data-URL JPEG -> bytes, else None."""
+	try:
+		import base64 as _b64
+		text = str(image or "")
+		if not text:
+			return None
+		if "," in text[:100]:
+			text = text.split(",", 1)[1]
+		return _b64.b64decode(text)
+	except Exception:
+		return None
+
+
+def _fraud_alert(employee_doc, kind, what, refused=True, photo=None, details=None):
+	"""Mail the employee's Dept Head + HR about a caught bogus try (with the scan photo). Never raises, never blocks."""
+	try:
+		mode = str(_hr_rule("audit.fraud_mail", "All catches", employee_doc.name) or "All catches")
+		if mode == "Off" or (mode == "Serious only" and kind not in FRAUD_SERIOUS):
+			return
+		key = "jew_fraud_mail:{0}:{1}:{2}".format(employee_doc.name, kind, today())
+		if frappe.cache().get_value(key):
+			return
+		frappe.cache().set_value(key, 1, expires_in_sec=26 * 3600)
+		recipients = []
+		head = _employee_dept_head_email(employee_doc)
+		for em in ([head] if head else []) + list(_hr_emails() or []):
+			if em and "@" in em and em.lower() not in [r.lower() for r in recipients]:
+				recipients.append(em)
+		if not recipients:
+			return
+		label = FRAUD_KINDS.get(kind, kind)
+		emp = frappe.db.get_value("Employee", employee_doc.name, ["employee_name", "designation", "department", "custom_project", "branch"], as_dict=True) or {}
+		project = frappe.db.get_value("Project", emp.get("custom_project"), "project_name") if emp.get("custom_project") else ""
+		rows = [("Employee", "{0} ({1})".format(emp.get("employee_name") or employee_doc.name, employee_doc.name)),
+		        ("Designation / project", " · ".join(x for x in (emp.get("designation"), project, emp.get("branch")) if x)),
+		        ("When", now_datetime().strftime("%d-%m-%Y %H:%M")),
+		        ("What happened", what),
+		        ("Result", "Punch REFUSED" if refused else "Punch allowed - please check")]
+		rows += [(k, v) for k, v in (details or {}).items() if v not in (None, "")]
+		try:
+			rows.append(("IP address", getattr(frappe.local, "request_ip", None) or ""))
+		except Exception:
+			pass
+		table = "".join("<tr><td style='padding:4px 10px 4px 0;color:#64707a;vertical-align:top'>{0}</td><td style='padding:4px 0'><b>{1}</b></td></tr>".format(
+			frappe.utils.escape_html(str(k)), frappe.utils.escape_html(str(v))) for k, v in rows if v not in (None, ""))
+		message = ("<p><b>Attendance alert: {0}</b></p><table style='font-size:13px'>{1}</table>"
+		           "<p style='color:#64707a;font-size:12px'>{2}This is an automatic message from JEW HRMS (Rules Center: audit.fraud_mail).</p>").format(
+			frappe.utils.escape_html(label), table, "The photo taken during the scan is attached. " if photo else "")
+		attachments = []
+		data = _fraud_photo_bytes(photo) if photo else None
+		if data:
+			attachments.append({"fname": "scan_{0}.jpg".format(employee_doc.name), "fcontent": data})
+		frappe.sendmail(recipients=recipients, subject="Attendance alert: {0} - {1} ({2})".format(label, emp.get("employee_name") or employee_doc.name, employee_doc.name),
+		                message=message, sender=_hrms_sender_email(), attachments=attachments or None,
+		                reference_doctype="Employee", reference_name=employee_doc.name)
+		# own file (the site logger keeps ERROR only): sites/<site>/logs/jew_hrms_mobile.fraud_alerts.log - read by the weekly report
+		frappe.logger("jew_hrms_mobile.fraud_alerts", allow_site=True).error(json.dumps(
+			{"at": str(now_datetime()), "employee": employee_doc.name, "kind": kind, "refused": bool(refused), "what": what, "to": recipients}, default=str))
+	except Exception:
+		frappe.log_error(title="JEW HRMS fraud alert failed", message=traceback.format_exc())
+
+
+def send_weekly_fraud_report(send=True, days=7):
+	"""Every Monday (from the nightly process_missing_attendance): last week's caught tries and warning signs, mailed to HR.
+	send=False only builds and returns the HTML (for a check)."""
+	import os
+	from collections import Counter, defaultdict
+	end = getdate(today())
+	start = add_days(end, -days)
+	since = "{0} 00:00:00".format(start)
+	names = {}
+
+	def nm(e):
+		if e not in names:
+			names[e] = frappe.db.get_value("Employee", e, "employee_name") or e
+		return "{0} ({1})".format(names[e], e)
+
+	def section(title, rows, empty="None"):
+		body = "".join("<li>{0}</li>".format(frappe.utils.escape_html(str(r))) for r in rows) if rows else "<li style='color:#64707a'>{0}</li>".format(empty)
+		return "<h3 style='margin:18px 0 6px'>{0}</h3><ul style='margin:0;padding-left:18px'>{1}</ul>".format(frappe.utils.escape_html(title), body)
+
+	parts = []
+	# 1) mails sent for caught tries
+	alerts = []
+	path = frappe.get_site_path("logs", "jew_hrms_mobile.fraud_alerts.log")
+	for p in (path, path + ".1"):
+		if os.path.exists(p):
+			with open(p, encoding="utf-8", errors="ignore") as fh:
+				for line in fh:
+					i = line.find("{")
+					if i < 0:
+						continue
+					try:
+						a = json.loads(line[i:])
+					except Exception:
+						continue
+					if str(a.get("at", ""))[:10] >= str(start):
+						alerts.append(a)
+	by_kind = Counter(a.get("kind") for a in alerts)
+	parts.append(section("Caught tries mailed to Dept Head + HR ({0})".format(len(alerts)),
+	                     ["{0}: {1}".format(FRAUD_KINDS.get(k, k), n) for k, n in by_kind.most_common()]))
+	parts.append(section("Who", ["{0} - {1}{2}".format(nm(a.get("employee")), FRAUD_KINDS.get(a.get("kind"), a.get("kind")), "" if a.get("refused") else " (allowed)")
+	                             for a in alerts][:40]))
+	# 2) warning signs in the punch data
+	P = frappe.db.sql("""select employee, punch_time, log_type, device_id, face_distance from `tabJEW Punch Audit` where punch_time >= %s order by punch_time""", since, as_dict=True)
+	dev = defaultdict(set)
+	for p in P:
+		if p.device_id:
+			dev[p.device_id].add(p.employee)
+	parts.append(section("One phone used by more than one employee", ["{0}: {1}".format(d, ", ".join(nm(e) for e in sorted(es))) for d, es in dev.items() if len(es) > 1]))
+	day = defaultdict(list)
+	for p in P:
+		day[(p.employee, str(p.punch_time)[:10])].append(p)
+	quick = []
+	for (e, d), ps in day.items():
+		ins = [p.punch_time for p in ps if p.log_type == "IN"]
+		outs = [p.punch_time for p in ps if p.log_type == "OUT"]
+		if ins and outs and 0 <= (min(outs) - min(ins)).total_seconds() <= 600:
+			quick.append("{0} on {1}".format(nm(e), d))
+	parts.append(section("Mark In and Mark Out within 10 minutes", quick[:30]))
+	usual = {}
+	for e, d in frappe.db.sql("""select employee, face_distance from `tabJEW Punch Audit` where face_distance > 0 and punch_time >= %s""", add_days(end, -45)):
+		usual.setdefault(e, []).append(flt(d))
+	odd = []
+	for p in P:
+		v = sorted(usual.get(p.employee) or [])
+		if len(v) >= 8 and p.face_distance and flt(p.face_distance) > v[len(v) // 2] + FACE_UNUSUAL_GAP:
+			odd.append("{0} on {1}: face match {2} (usual {3:.2f})".format(nm(p.employee), str(p.punch_time)[:16], p.face_distance, v[len(v) // 2]))
+	parts.append(section("Face far from the employee's usual (please look at the photo in Punch audit)", odd[:30]))
+	if frappe.db.has_column("Employee Checkin", "latitude"):
+		pts = defaultdict(set)
+		for r in frappe.db.sql("""select employee, date(time) d, round(latitude, 7) la, round(longitude, 7) lo from `tabEmployee Checkin`
+			where time >= %s and latitude is not null and latitude != 0""", add_days(end, -30), as_dict=True):
+			pts[(r.employee, r.la, r.lo)].add(str(r.d))
+		rep = Counter(k[0] for k, v in pts.items() if len(v) >= 2 and max(v) >= str(start))
+		parts.append(section("Exactly the same GPS point on different days (saved / fake location)", ["{0}: {1} point(s)".format(nm(e), n) for e, n in rep.most_common(20)]))
+	man = frappe.db.sql("""select owner, count(*) from `tabEmployee Checkin` where time >= %s and ifnull(device_id, '') != 'JEW HRMS Mobile' group by owner order by 2 desc""", since)
+	parts.append(section("Punches entered by hand (not from the app)", ["{0}: {1}".format(o, n) for o, n in man]))
+	html = ("<p><b>Weekly attendance fraud report: {0} to {1}</b></p>{2}<p style='color:#64707a;font-size:12px;margin-top:18px'>"
+	        "Automatic weekly report from JEW HRMS. Details and photos: Punch audit page.</p>").format(_fmt_dmy(start), _fmt_dmy(add_days(end, -1)), "".join(parts))
+	if send:
+		to = [e for e in (_hr_emails() or []) if e and "@" in e]
+		if to:
+			frappe.sendmail(recipients=to, subject="Weekly attendance fraud report: {0} to {1}".format(_fmt_dmy(start), _fmt_dmy(add_days(end, -1))),
+			                message=html, sender=_hrms_sender_email())
+	return html
 
 
 def _checkin_datetime(timestamp=None):
@@ -1730,6 +1943,13 @@ def process_missing_attendance(days_back=None):
 		summary["day_decisions"] = apply_due_day_decisions(add_to_date(today_d, days=-1))
 	except Exception:
 		frappe.log_error(frappe.get_traceback(), "JEW HRMS apply_due_day_decisions failed")
+	# Mondays: last week's fraud report to HR (10 Dec 2026)
+	if today_d.weekday() == 0:
+		try:
+			send_weekly_fraud_report()
+			summary["fraud_report"] = "sent"
+		except Exception:
+			frappe.log_error(frappe.get_traceback(), "JEW HRMS weekly fraud report failed")
 	# app-users' unmarked working days -> Absent (safe scope: holidays/leave/existing skipped)
 	_mark_absent_unmarked(window_start, today_d, summary)
 	frappe.db.commit()
@@ -1932,6 +2152,17 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 			_log_attendance_debug("attendance_sequence_blocked", context)
 			return _fail(sequence_message, sequence_code)
 
+		# 10 Dec 2026: Mark Out only N minutes after the Mark In it closes (Rules Center "mark.min_out_minutes", 0 = off) -
+		# stops marking IN and OUT together to show a "complete" day
+		if log_type == "OUT":
+			_min_out = cint(_hr_rule("mark.min_out_minutes", MIN_OUT_MINUTES, employee.name))
+			if _min_out > 0:
+				_last_in = frappe.db.sql("select max(time) from `tabEmployee Checkin` where employee = %s and log_type = 'IN' and time > %s",
+				                         (employee.name, add_to_date(now_datetime(), days=-1)))[0][0]
+				if _last_in and (now_datetime() - get_datetime(_last_in)).total_seconds() < _min_out * 60:
+					_log_attendance_debug("out_too_soon", context)
+					return _fail("Mark Out is allowed only {0} minutes after Mark In (you marked in at {1}).".format(_min_out, get_datetime(_last_in).strftime("%H:%M")), "out_too_soon")
+
 		# One phone = one employee: a phone (app device id) that another employee punched from in the last
 		# "mark.device_days" days cannot punch for this employee (logging in with several IDs on one phone).
 		_other = _device_other_employee(employee.name, device_id)
@@ -1940,6 +2171,8 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 			_log_attendance_debug("shared_device_blocked", context)
 			_alert_dept_head(employee, "Shared phone blocked - your staff", "{0} ({1}) tried Mark {2} at {3} on a phone already used by {4}. The punch was refused.".format(
 				employee.employee_name, employee.name, log_type.title(), now_datetime().strftime("%H:%M"), _other.get("employee_name") or _other.get("employee")))
+			_fraud_alert(employee, "shared_phone", "Tried Mark {0} on a phone that {1} ({2}) uses for attendance.".format(
+				log_type.title(), _other.get("employee_name") or _other.get("employee"), _other.get("employee")), details={"Phone (app id)": device_id})
 			return _fail("This phone is already used for attendance by {0}. One phone can mark attendance for only one employee. Use your own phone or contact HR.".format(
 				_other.get("employee_name") or _other.get("employee")), "shared_device_blocked")
 
@@ -1959,6 +2192,15 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 			context["liveness_code"] = live_res.get("code")
 			if not live_ok:
 				_log_attendance_debug("liveness_failed", context)
+				# 10 Dec 2026: the failure that locked the live scan (blink signal missed again and again - a video / photo
+				# cannot follow the random signal) is mailed to the Dept Head + HR
+				try:
+					if live_res.get("code") != "liveness_locked" and liveness_active.lockout_message(employee.name, "att"):
+						_fraud_alert(employee, "scan_lockout", "The live scan failed again and again and is now locked for a few minutes (last reason: {0}). "
+						             "A video or photo held to the camera cannot follow the random blink signal.".format(live_res.get("reason") or live_res.get("code")),
+						             details={"Phone (app id)": device_id})
+				except Exception:
+					pass
 				return _fail(live_res.get("message"), live_res.get("code", "liveness_failed"))
 			face_image, image_data, live_encoding = live_res["frame"], None, live_res.get("encoding")
 			_live_passive = live_res.get("passive")
@@ -1984,6 +2226,16 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 		})
 		if not matched:
 			_log_attendance_debug("face_verification_failed", context)
+			# 10 Dec 2026: a refused face that is clearly ANOTHER employee (e.g. Vinayak on Vishnu's phone) is mailed too
+			try:
+				if face_result.get("distance") is not None and str(_hr_rule("a.lookalike", "Block", employee.name) or "Block") != "Off":
+					_nm = _lookalike_other(employee.name, _punch_encoding, face_result.get("distance"))
+					if _nm:
+						_nm_name = frappe.db.get_value("Employee", _nm[0], "employee_name") or _nm[0]
+						_fraud_alert(employee, "other_face", "Tried Mark {0} with a face that is {1} ({2}): face match {3} for this employee, {4} for {1}.".format(
+							log_type.title(), _nm_name, _nm[0], face_result.get("distance"), _nm[1]), photo=image_payload, details={"Phone (app id)": device_id})
+			except Exception:
+				frappe.log_error(frappe.get_traceback(), "JEW HRMS refused-face alert failed")
 			return _fail(face_result.get("message", "Face did not match. Please scan again with a clear face image."), face_result.get("code", "face_not_matched"), {"face": face_result})
 
 		# 10 Dec 2026: someone else's face (look-alike check, see _lookalike_other) - Rules Center "a.lookalike"
@@ -2006,6 +2258,9 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 				_alert_dept_head(frappe.get_doc("Employee", _la[0]), "Someone else's face - your staff", _la_msg)
 			except Exception:
 				pass
+			_fraud_alert(employee, "other_face", "Tried Mark {0} with a face that is {1} ({2}): face match {3} for this employee, {4} for {1}.".format(
+				log_type.title(), _other_name, _la[0], face_result.get("distance"), _la[1]), refused=(_la_mode == "Block"), photo=image_payload,
+				details={"Phone (app id)": device_id})
 			if _la_mode == "Block":
 				_log_attendance_debug("lookalike_blocked", context)
 				return _fail("This face matches another employee ({0}). Every employee must mark attendance with their own face. Please contact your Dept Head.".format(_other_name),
@@ -2047,6 +2302,8 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 			_log_attendance_debug("mock_gps_blocked", context)
 			_alert_dept_head(employee, "Fake GPS blocked - your staff", "{0} ({1}) tried Mark {2} at {3} with a fake GPS location. The punch was refused.".format(
 				employee.employee_name, employee.name, log_type.title(), now_datetime().strftime("%H:%M")))
+			_fraud_alert(employee, "fake_gps", "Tried Mark {0} with a fake / mock GPS location ({1}).".format(log_type.title(), _mock), photo=image_payload,
+			             details={"Location sent": "{0}, {1} (accuracy {2} m)".format(latitude, longitude, accuracy), "Nearest site": context.get("nearest_location"), "Phone (app id)": device_id})
 			return _fail("Fake / mock GPS location found ({0}). Turn OFF any fake-location app and 'Mock location app' in phone Developer options, keep Location ON, then mark attendance again.".format(_mock), "mock_gps_detected")
 		_rule_block = _rules_fire("Punch " + log_type, employee.name, lambda: _re().punch_context(
 			employee.name, log_type, checkin_time, face_result.get("distance"), nearest.get("distance_meter"), timestamp))
@@ -2116,6 +2373,22 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 											 timings=client_timings, server_ms=(_perf() - _t_start) * 1000, face_ms=_face_ms)
 		except Exception:
 			frappe.log_error(frappe.get_traceback(), "JEW HRMS punch audit hook failed")
+
+		# 10 Dec 2026: an ALLOWED punch whose face is far from this employee's own usual score (e.g. 0.57 for someone who is
+		# normally 0.29) is mailed to the Dept Head + HR with the photo - it never blocks
+		try:
+			_fd = face_result.get("distance")
+			if _fd is not None:
+				_hist = sorted(flt(x) for x in frappe.db.sql_list("""select face_distance from `tabJEW Punch Audit` where employee = %s
+					and face_distance > 0 and ifnull(checkin, '') != %s order by creation desc limit 30""", (employee.name, doc.name)))
+				if len(_hist) >= 8:
+					_usual = _hist[len(_hist) // 2]
+					if flt(_fd) > _usual + FACE_UNUSUAL_GAP:
+						_fraud_alert(employee, "face_unusual", "Mark {0} was allowed, but the face match was {1} while this employee is usually about {2:.2f}. "
+						             "It may be someone else - please check the photo.".format(log_type.title(), _fd, _usual), refused=False, photo=image_payload,
+						             details={"Phone (app id)": device_id, "Site": context.get("nearest_location")})
+		except Exception:
+			frappe.log_error(frappe.get_traceback(), "JEW HRMS unusual-face alert failed")
 
 		status = _attendance_status_payload(employee)
 		policy_result = None
@@ -3013,6 +3286,10 @@ def register_employee_face(employee=None, face_image=None, liveness_challenge=No
 	face_result = register_face(employee, face_image)
 	if not face_result.get("ok"):
 		return _fail(face_result.get("message", "Face template could not be created."), face_result.get("code", "face_not_matched"), {"face": face_result})
+	# 10 Dec 2026: the same face may not be registered on two employees (ghost / duplicate records, registering for someone else)
+	_dup_msg = _duplicate_face_refusal(employee, face_result.get("encoding"), face_image)
+	if _dup_msg:
+		return _fail(_dup_msg, "duplicate_face")
 	for old in frappe.get_list("JEW Employee Face", filters={"employee": employee, "is_active": 1}, pluck="name", ignore_permissions=True):
 		frappe.db.set_value("JEW Employee Face", old, "is_active", 0)
 	doc = frappe.new_doc("JEW Employee Face")
