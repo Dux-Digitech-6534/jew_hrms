@@ -1266,11 +1266,14 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
   const runActiveLiveness = async (challenge: any): Promise<any[]> => {
     const getV = () => (streamRef.current ? videoRef.current : null);
     let frames: any[] | null = null;
+    // 10 Dec 2026: guided_required (attendance) - a printed photo passed through the plain film scan, so it is never used then
+    const must = Boolean(challenge.guided_required);
     if (challenge.guided) {
-      // MediaPipe watches the face live; if it cannot run on this phone the timed scan below takes over
-      try { frames = await guidedLiveScan(getV, challenge.steps || [], setFaceStatus, 480, false, { cues: challenge.blink_cues, windowMs: challenge.blink_window_ms }); }
-      catch (error) { if (!getV()) throw error; frames = null; }
+      // MediaPipe watches the face live; if it cannot run on this phone the timed scan below takes over (not when guided_required)
+      try { frames = await guidedLiveScan(getV, challenge.steps || [], setFaceStatus, 480, false, { cues: challenge.blink_cues, windowMs: challenge.blink_window_ms }, must ? 25000 : 12000); }
+      catch (error) { if (!getV() || must) throw error; frames = null; }
     }
+    if (!frames && must) throw new Error(FACE_CHECK_LOADING);
     if (!frames) frames = await liveFilmScan(getV, challenge.steps || [], setFaceStatus, 480);
     setFaceStatus("Verifying live scan...");
     return frames;
@@ -1279,10 +1282,12 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
     // smart-blink trial: same as above, with the guided scan in smart mode
     const getV = () => (streamRef.current ? videoRef.current : null);
     let frames: any[] | null = null;
+    const must = Boolean(challenge.guided_required);
     if (challenge.guided) {
-      try { frames = await guidedLiveScan(getV, challenge.steps || [], setFaceStatus, 480, true, { cues: challenge.blink_cues, windowMs: challenge.blink_window_ms }); }
-      catch (error) { if (!getV() || cleanErrorMessage(error) === SMART_NO_FACE) throw error; frames = null; }
+      try { frames = await guidedLiveScan(getV, challenge.steps || [], setFaceStatus, 480, true, { cues: challenge.blink_cues, windowMs: challenge.blink_window_ms }, must ? 25000 : 12000); }
+      catch (error) { if (!getV() || must || cleanErrorMessage(error) === SMART_NO_FACE) throw error; frames = null; }
     }
+    if (!frames && must) throw new Error(FACE_CHECK_LOADING);
     if (!frames) frames = await liveFilmScan(getV, challenge.steps || [], setFaceStatus, 480);
     setFaceStatus("Verifying live scan...");
     return frames;
@@ -2447,7 +2452,10 @@ const SMART_HINT_1 = "Blink not seen. Close both eyes fully once, then open them
 const SMART_HINT_2 = "Hold the phone at eye level and blink once";
 const SMART_RETRY = "Let's try once more - blink once when asked";
 // server live-scan failures where one automatic fresh scan usually passes (blink missed, face lost, token expired)
-const SMART_RETRY_RE = /blink was not seen|could not keep track of your face|face changed during the scan|look straight at the camera|live-scan session expired/i;
+const SMART_RETRY_RE = /blink was not seen|could not keep track of your face|face changed during the scan|look straight at the camera|live-scan session expired|face check is still loading/i;
+// 10 Dec 2026: attendance needs the guided scan (server challenge.guided_required) - no silent fallback to the plain film scan
+const FACE_CHECK_LOADING = "The face check is still loading. Check your internet and tap again.";
+const FACE_CHECK_LOADING_SHORT = "Loading face check…";
 
 // 5 Dec 2026 - screen colour check: the screen glows the colours the server picked (random order, sent with the
 // one-time challenge). A real face in front of the phone picks up that light; a video on another phone / laptop
@@ -2477,9 +2485,10 @@ const flashScan = async (getVideo: () => HTMLVideoElement | null, colors: string
 };
 
 const guidedLiveScan = async (getVideo: () => HTMLVideoElement | null, steps: string[], setText: (text: string) => void, matchSide: number, smart = false,
-                              cue?: { cues?: number[]; windowMs?: number }): Promise<LiveFrame[] | null> => {
+                              cue?: { cues?: number[]; windowMs?: number }, loadMs = 12000): Promise<LiveFrame[] | null> => {
   let blinkNo = 0;
-  const lm = await withTimeout(loadFaceLandmarker(), 12000);
+  setText(FACE_CHECK_LOADING_SHORT);
+  const lm = await withTimeout(loadFaceLandmarker(), loadMs);
   if (!lm) return null;   // MediaPipe not available on this phone / not loaded in time: the caller uses the timed scan
   const vid = () => { const v = getVideo(); if (!v) throw new Error("Camera stopped. Please try again."); return v; };
   const frames: LiveFrame[] = [];

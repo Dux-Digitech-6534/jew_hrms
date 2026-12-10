@@ -81,6 +81,9 @@ MESSAGES = {
 	"screen_suspect": "This looks like a video or a screen, not a live face. Hold your own phone in front of your face and try again.",
 	"flash_missing": "Please close the app fully, open it again and try again.",
 	"blink_timing": "Blink only when the screen says BLINK NOW. Keep your eyes open until then, and try again.",
+	"guided_required": "The face check did not load on this phone. Check your internet, close the app fully, open it again and try.",
+	# a "blink" in which the whole face squeezed (tilted / shaken photo) - same words as a missed blink on purpose
+	"blink_flat": "Your blink was not seen clearly. Look straight at the camera, blink once normally, and try again.",
 }
 
 # 10 Dec 2026 - BLINK SIGNAL (no head turn / smile - HR's choice). The app first asks to keep the eyes open for a RANDOM time
@@ -92,6 +95,23 @@ def _cue_settings():
 	lo = max(500, _num("jew_hrms_liveness_cue_min_ms", 1000, int))
 	hi = max(lo, _num("jew_hrms_liveness_cue_max_ms", 2500, int))
 	return lo, hi, max(1000, _num("jew_hrms_liveness_cue_window_ms", 2500, int))
+
+
+# 10 Dec 2026 - a PRINTED PHOTO held up to the camera passed: the app's guided face check (with the BLINK NOW signal) did not
+# start, the app fell back to the plain FILM scan (frames filmed blindly, no signal) and the server took a jolt of the shaken /
+# tilted photo for a blink. Two fixes:
+#  1. attendance accepts only the guided scan (Rules Center "a.require_guided_scan", per employee - switch it off only for a
+#     phone that can never run the guided check). The app no longer falls back; a film scan is refused (not counted as a fail).
+#  2. FLAT-PHOTO CHECK in the blink (site_config jew_hrms_liveness_blink_geom_tol, default 0.20, 0 = off): see _vr / _find_blink.
+def require_guided(employee):
+	if not (_num("jew_hrms_liveness_guided", 1, int) and _num("jew_hrms_liveness_blink_cue", 1, int)):
+		return False
+	try:
+		from jew_hrms_mobile.api import _hr_rule
+
+		return bool(frappe.utils.cint(_hr_rule("a.require_guided_scan", 1, employee)))
+	except Exception:
+		return True
 
 # 5 Dec 2026 - screen colour check (HR Rules Center "audit.flash_check": Off / Flag only / Block, per employee).
 # After the live scan the app lights the screen with 3 colours in a random order chosen here with the one-time
@@ -264,6 +284,8 @@ def new_challenge(employee, scope="att"):
 		lo, hi, window = _cue_settings()
 		out["blink_cues"] = [rng.randint(lo, hi) for s in steps if s == "blink"]
 		out["blink_window_ms"] = window
+	if scope == "att" and require_guided(employee):
+		out["guided_required"] = True   # the app must not fall back to the plain film scan
 	return out
 
 
@@ -335,6 +357,25 @@ def _locate(rgb, prev_nbox, force_full):
 	return face_recognition.face_locations(rgb), True
 
 
+def _vr(lm):
+	"""Face shape for the flat-photo check: how far the nose bottom sits below the line through the eye corners, divided by the
+	distance between the eyes. A real blink moves only the eyelids - eye corners and nose stay where they are, so this hardly
+	changes. A flat photo tilted / shaken to fake a blink squeezes the WHOLE face, so this drops together with the eyes."""
+	try:
+		le, ri, nose = lm["left_eye"], lm["right_eye"], lm["nose_tip"]
+		cl = ((le[0][0] + le[3][0]) / 2.0, (le[0][1] + le[3][1]) / 2.0)
+		cr = ((ri[0][0] + ri[3][0]) / 2.0, (ri[0][1] + ri[3][1]) / 2.0)
+		nx = sum(p[0] for p in nose) / float(len(nose))
+		ny = sum(p[1] for p in nose) / float(len(nose))
+		dx, dy = cr[0] - cl[0], cr[1] - cl[1]
+		iod = _dist(cl, cr)
+		if iod < 4:
+			return None
+		return abs(dx * (ny - cl[1]) - dy * (nx - cl[0])) / (iod * iod)
+	except Exception:
+		return None
+
+
 def _frame_metrics(rgb, prev_nbox=None, force_full=True):
 	"""{faces, yaw, ear, size, box, nbox} - yaw = nose position between the jaw edges (0.5 = straight on)."""
 	import face_recognition
@@ -365,6 +406,7 @@ def _frame_metrics(rgb, prev_nbox=None, force_full=True):
 		"ear": (ear_l + ear_r) / 2.0,
 		"ear_l": ear_l,
 		"ear_r": ear_r,
+		"vr": _vr(lm),
 		"size": (right - left) / float(width_px),
 		"box": locations[0],
 		"full": full,
@@ -372,7 +414,8 @@ def _frame_metrics(rgb, prev_nbox=None, force_full=True):
 	}
 
 
-def _find_blink(cands, ear_b, ear_bl, ear_br, yaw_b, drop, recover, yaw_tol, max_closed, start_open=False, after=None, eye_margin=0.05):
+def _find_blink(cands, ear_b, ear_bl, ear_br, yaw_b, drop, recover, yaw_tol, max_closed, start_open=False, after=None, eye_margin=0.05,
+                geom_tol=0.0, vr_b=None, geom_log=None):
 	"""cands = [(index, metrics)] in time order. A blink = on NEAR-FRONTAL frames only (a head turn bends the eye points and
 	looks like a blink), the eyes are open, then BOTH eyes close (each below its own open-eye level), for at most
 	`max_closed` frames in a row (a real blink is short - a photo with eyes shut or a long squint is not), then open again
@@ -381,7 +424,11 @@ def _find_blink(cands, ear_b, ear_bl, ear_br, yaw_b, drop, recover, yaw_tol, max
 	before the blink - the phone keeps a short ring of frames, so a blink right at its start had no open frame in front.
 	after (guided app): the frames of the NEXT phase ("look straight again"). The phone stops the blink step as soon as it
 	sees the eyes open again, so the re-opened eyes are often only in those next frames - they count for "open again".
-	eye_margin: each eye must be below (drop + eye_margin) x its own open level (the average of both eyes below drop)."""
+	eye_margin: each eye must be below (drop + eye_margin) x its own open level (the average of both eyes below drop).
+	geom_tol (flat-photo check, 10 Dec 2026): at the most-closed frame the face shape (_vr) may differ from the open eyes just
+	before it (else the scan's open-eye level vr_b) by at most geom_tol (squeezed) / 1.5 x geom_tol (stretched); otherwise the
+	"blink" was the whole face moving - a tilted or shaken photo - and it is not counted. Each checked candidate's change goes
+	into geom_log (None = no face-shape data: the candidate is judged as before)."""
 	front = [(i, m) for i, m in cands if abs(m["yaw"] - yaw_b) <= yaw_tol]
 	tail = [m for i, m in (after or []) if abs(m["yaw"] - yaw_b) <= yaw_tol]
 
@@ -407,7 +454,17 @@ def _find_blink(cands, ear_b, ear_bl, ear_br, yaw_b, drop, recover, yaw_tol, max
 			if len(nxt) < 3:
 				nxt += tail[:3 - len(nxt)]
 			if seen_open and run <= max_closed and any(opened(x) for x in nxt):
-				return i
+				if not geom_tol:
+					return i
+				ref = [m2["vr"] for _, m2 in front[max(0, k - 6):k] if opened(m2) and m2.get("vr")][-3:]
+				r = statistics.median(ref) if ref else vr_b
+				deep = min((front[j][1] for j in range(k, k + run)), key=lambda x: x["ear"])
+				dev = (deep["vr"] / r - 1.0) if (r and deep.get("vr")) else None
+				if geom_log is not None:
+					geom_log.append(None if dev is None else round(dev, 3))
+				if dev is None or -geom_tol <= dev <= geom_tol * 1.5:
+					return i
+				# the whole face squeezed / stretched with the "blink": a tilted or shaken photo - look for a real blink
 			seen_open = False   # a long closed stretch needs fresh open eyes before the next try
 			k += run
 			continue
@@ -416,7 +473,7 @@ def _find_blink(cands, ear_b, ear_bl, ear_br, yaw_b, drop, recover, yaw_tol, max
 
 
 def evaluate_steps(metrics, steps, yaw_delta=0.10, mirror=False, blink_drop=0.75, blink_recover=0.88, hold=1, min_valid_ratio=0.0,
-                   phases=None, blink_yaw_tol=0.07, blink_max_frames=7, blink_eye_margin=0.05):
+                   phases=None, blink_yaw_tol=0.07, blink_max_frames=7, blink_eye_margin=0.05, blink_geom_tol=0.0):
 	"""Pure function (unit-testable): did this per-frame metric series perform `steps` in order?
 	phases (guided app): one phase number per frame - 0 = look straight, 1..n = step n, n+1 = look straight again; each step
 	is then searched only in its own frames. Without phases every step is searched in the frames after the previous one.
@@ -445,14 +502,20 @@ def evaluate_steps(metrics, steps, yaw_delta=0.10, mirror=False, blink_drop=0.75
 		return False, "eyes_not_visible", {}
 	pos = baseline[-1][0]
 	blink_phase, blink_low = None, None
+	vrs = [m["vr"] for m in straight_m if m.get("vr") and m["ear"] >= blink_recover * ear_b]
+	vr_b = statistics.median(vrs) if vrs else None
+	geom = []
 	for k, step in enumerate(steps, 1):
 		later = [(i, m) for i, m in valid if phases[i] == k] if phases else [(i, m) for i, m in valid if i > pos]
 		if step == "blink":
 			after = [(i, m) for i, m in valid if phases[i] == k + 1] if phases else None
 			low = _find_blink(later, ear_b, ear_bl, ear_br, yaw_b, blink_drop, blink_recover, blink_yaw_tol, max(1, int(blink_max_frames)),
-			                  start_open=bool(phases) and k == 1, after=after, eye_margin=blink_eye_margin)
+			                  start_open=bool(phases) and k == 1, after=after, eye_margin=blink_eye_margin,
+			                  geom_tol=blink_geom_tol, vr_b=vr_b, geom_log=geom)
 			if low is None:
-				return False, "blink_not_seen", {"step": step}
+				# every eye-close found moved the whole face with it: a tilted / shaken photo
+				flat = any(g is not None and not (-blink_geom_tol <= g <= blink_geom_tol * 1.5) for g in geom)
+				return False, ("blink_flat" if flat else "blink_not_seen"), {"step": step, "geom": geom}
 			pos = max(pos, low)
 			blink_phase, blink_low = k, low
 			continue
@@ -494,7 +557,7 @@ def evaluate_steps(metrics, steps, yaw_delta=0.10, mirror=False, blink_drop=0.75
 		return False, "no_final_frontal", {}
 	first_idx = min(baseline, key=lambda im: abs(im[1]["yaw"] - 0.5))[0]
 	last_idx = min(finals, key=lambda im: abs(im[1]["yaw"] - 0.5))[0]
-	return True, "ok", {"first_idx": first_idx, "last_idx": last_idx, "yaw_b": yaw_b, "ear_b": ear_b}
+	return True, "ok", {"first_idx": first_idx, "last_idx": last_idx, "yaw_b": yaw_b, "ear_b": ear_b, "geom": geom}
 
 
 def _encoding(rgb, box):
@@ -505,7 +568,7 @@ def _encoding(rgb, box):
 
 
 def _trace(metrics, key):
-	return "[" + ",".join("-" if not m or key not in m else ("%.2f" % m[key]) for m in metrics) + "]"
+	return "[" + ",".join("-" if not m or m.get(key) is None else ("%.2f" % m[key]) for m in metrics) + "]"
 
 
 def _result(ok, code, message=None, **extra):
@@ -559,6 +622,10 @@ def verify_active(employee, token, frames_json, scope="att"):
 			except Exception:
 				phases = None
 			frames = [x.get("f") for x in frames]
+		if scope == "att" and phases is None and require_guided(employee):
+			# 10 Dec 2026: the plain film scan (no BLINK NOW signal) is how a printed photo got through - refused, not counted
+			base._log().info("site=%s emp=%s ACTIVE scope=%s steps=%s ok=False reason=guided_required frames=%s guided=False", site, employee, scope, steps, len(frames))
+			return _result(False, "liveness_failed", MESSAGES["guided_required"], reason="guided_required")
 		# one frame at a time - only the metrics are kept, never the decoded pictures
 		metrics, previous = [], None
 		for n, frame in enumerate(frames):
@@ -585,6 +652,8 @@ def verify_active(employee, token, frames_json, scope="att"):
 			blink_yaw_tol=_num("jew_hrms_liveness_blink_yaw_tol", 0.10),
 			blink_max_frames=_num("jew_hrms_liveness_blink_max_frames", 7, int),
 			blink_eye_margin=_num("jew_hrms_liveness_blink_eye_margin", 0.10),
+			# 10 Dec 2026 flat-photo check (0 = off)
+			blink_geom_tol=_num("jew_hrms_liveness_blink_geom_tol", 0.20),
 		)
 		enc_first, passive = None, None
 		full_checks = sum(1 for m in metrics if m and m.get("full"))
@@ -621,12 +690,13 @@ def verify_active(employee, token, frames_json, scope="att"):
 			if mode == "Block" and not flash["ok"]:
 				ok, reason = False, ("flash_missing" if flash.get("why") == "missing" else "screen_suspect")
 		base._log().info(
-			"site=%s emp=%s ACTIVE scope=%s steps=%s ok=%s reason=%s frames=%s valid=%s bind=%s passive=%s ms=%.0f t_frames=%.0f t_enc_passive=%.0f full_detects=%s guided=%s phases=%s yaw=%s ear=%s ear_l=%s ear_r=%s",
+			"site=%s emp=%s ACTIVE scope=%s steps=%s ok=%s reason=%s frames=%s valid=%s bind=%s passive=%s ms=%.0f t_frames=%.0f t_enc_passive=%.0f full_detects=%s guided=%s phases=%s yaw=%s ear=%s ear_l=%s ear_r=%s vr=%s geom=%s",
 			site, employee, scope, steps, ok, reason, len(metrics), sum(1 for m in metrics if m and "yaw" in m),
 			("%.3f" % info["bind_dist"]) if "bind_dist" in info else "-", (passive or {}).get("score", "-"),
 			(time.perf_counter() - started) * 1000.0, t_frames, (time.perf_counter() - started) * 1000.0 - t_frames,
 			full_checks, bool(phases), "".join(str(p) for p in phases) if phases else "-",
 			_trace(metrics, "yaw"), _trace(metrics, "ear"), _trace(metrics, "ear_l"), _trace(metrics, "ear_r"),
+			_trace(metrics, "vr"), (info or {}).get("geom"),
 		)
 		if not ok:
 			_record_failure(employee, scope)

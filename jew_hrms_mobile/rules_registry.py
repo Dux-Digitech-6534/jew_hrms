@@ -149,6 +149,7 @@ r("a.lookalike", "audit", "Face and liveness", "Someone else's face (look-alike 
 r("a.lookalike_gap", "audit", "Face and liveness", "Look-alike gap", "How much closer (face distance) another employee's face must be than the employee's own before the look-alike check acts. Higher = fewer stops", "float", 0.15, source="api.py _lookalike_other", levels="")
 # 10 Dec 2026: strict identity with OpenCV SFace (sface_service.py)
 r("a.face_engine", "audit", "Face and liveness", "Face check engine", "SFace strict = the punch face must match the logged-in employee (SFace) AND he must be the best match among ALL registered faces, else the punch is refused (someone else's face is mailed to the Dept Head + HR). dlib (old) = the earlier check (limit + look-alike). Set dlib (old) for one employee if SFace keeps refusing him", "select", "SFace strict", source="sface_service.identify / api.mark_attendance", options=["SFace strict", "dlib (old)"])
+r("a.require_guided_scan", "audit", "Face and liveness", "Attendance only with the guided live scan", "On = a punch needs the guided live scan with the BLINK NOW signal; the plain film scan (the app's old fallback when the guided check could not start - a printed photo passed through it on 10 Dec 2026) is refused and the app asks to try again. Switch off for ONE employee only if their phone can never run the guided check", "check", 1, source="liveness_active.require_guided")
 r("a.sface_min", "audit", "Face and liveness", "SFace match limit (similarity)", "Lowest SFace similarity with the employee's own registered face that counts as a match (OpenCV's own value 0.363; higher = stricter)", "float", 0.363, source="sface_service.SFACE_MIN", levels="")
 # 10 Dec 2026: anti-fraud Phase 1
 r("audit.fraud_mail", "audit", "Fraud mail", "Mail Dept Head + HR on caught tries", "Every caught bogus try mails the employee's Dept Head and HR with the scan photo, once a day per employee and kind. All catches = someone else's face, fake GPS, another employee's phone, live-scan lock-out (blink signal missed again and again), face far from the employee's usual, face already registered on another employee. Serious only = the first three + duplicate face. Off = no mail", "select", "All catches", source="api.py _fraud_alert", options=["All catches", "Serious only", "Off"], levels="")
@@ -226,4 +227,6 @@ WIRED = {
 	"a.face_engine", "a.sface_min",
 	# round 13 – login lock (10 Dec 2026)
 	"mark.phone_login_lock",
+	# round 14 – no plain film scan for attendance (10 Dec 2026)
+	"a.require_guided_scan",
 }
