@@ -2380,6 +2380,8 @@ NP26_POLICY_SHIFT = "NP2-6J Office"
 # Site-staff shifts (all sites): a full day's net working hours => Present even when leaving before shift end / the early-going grace.
 SITE_HOURS_DONE_SHIFTS = ("NP2-6J Office", "Site Time")
 NP26_PROJECTS = ("MPJNM - NP - II", "MPUSIP - 6J")
+# The same two projects as Employee.custom_project (HR posting): PROJ-0004 = NP II, PROJ-0003 = 6J Chhatarpur
+NP26_HR_PROJECTS = ("PROJ-0004", "PROJ-0003")
 
 
 def _np26_on():
@@ -2387,11 +2389,14 @@ def _np26_on():
 
 
 def _np26_project_employees():
-	"""Active employees whose user holds a Site Project permission on NP2 or 6J."""
+	"""Active employees whose user holds a Site Project permission on NP2 or 6J - unless the employee is POSTED at another
+	project (Employee.custom_project set to a project other than NP II / 6J). 10 Dec 2026: an ERP Site Project permission
+	(given for data entry) put Kuldeep Raikwar, posted at Satna 7C, in Bharat Jha's regularization / On Duty queue."""
 	users = frappe.get_all("User Permission", filters={"allow": "Site Project", "for_value": ["in", list(NP26_PROJECTS)]}, pluck="user")
 	if not users:
 		return set()
-	return set(frappe.get_all("Employee", filters={"status": "Active", "user_id": ["in", sorted(set(users))]}, pluck="name"))
+	rows = frappe.get_all("Employee", filters={"status": "Active", "user_id": ["in", sorted(set(users))]}, fields=["name", "custom_project"])
+	return {r.name for r in rows if not r.custom_project or r.custom_project in NP26_HR_PROJECTS}
 
 
 def _np26_project_of(employee):
