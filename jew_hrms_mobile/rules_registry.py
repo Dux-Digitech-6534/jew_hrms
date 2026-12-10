@@ -105,6 +105,11 @@ r("appr.hr", "approval", "Leave stages", "HR user", "HR stage of leave", "text",
 r("appr.remind", "approval", "Reminders and links", "Reminder every (days)", "Pending requests are never auto-approved", "int", 3, source="api.py:62", levels="")
 r("appr.link", "approval", "Reminders and links", "Email approval link valid for (days)", "Leave / late-early / OD", "int", 3, source="api.py:64", levels="")
 r("appr.cancel_link", "approval", "Reminders and links", "Cancellation link valid for (days)", "", "int", 7, source="api.py:65", levels="")
+# 10 Dec 2026: on for the Indore Office project (Project override)
+r("appr.day_decision_hr", "approval", "Dept Head marks the day", "Dept Head's Present / Half Day / Absent choice goes to HR",
+  "On a Leave, Late Coming / Early Going or On Duty request the Department Head can mark the day(s) Present, Half Day, Absent, "
+  "Late Coming or Early Going instead of Approve. Off = that choice is final. On = it goes to HR (never MD), and HR decides "
+  "with the same choices", "check", 0, source="api.py decide_request_day / _day_decision_to_hr")
 r("appr.od_approvers", "approval", "People named in site_config today", "On Duty approvers for NP II / 6J", "One-step approvers of every NP II / 6J On Duty request (Bharat Jha today)", "json", "[]", legacy="conf:jew_od_approvers", source="site_config jew_od_approvers · api.py:6855-6884", levels="")
 r("appr.project_editors", "approval", "People named in site_config today", "Whole-project attendance editors", "These users see and edit attendance of the whole NP II + 6J project", "json", "[]", legacy="conf:jew_project_attendance_editors", source="site_config jew_project_attendance_editors · api.py:2224", levels="")
 r("appr.hod_projects", "approval", "People named in site_config today", "Project lock per user", "{user: [projects]} – punch audit, face approval and HOD scope limited to these projects", "json", "{}", legacy="conf:jew_punch_audit_user_projects", source="site_config jew_punch_audit_user_projects · api.py:208-247", levels="")
@@ -196,4 +201,6 @@ WIRED = {
 	"audit.flash_check", "a.flash_delta", "a.screen_score",
 	# round 7 – shift duty (rotating shifts, 9 Dec 2026)
 	"mark.shift_work", "mark.night_out_hours",
+	# round 8 – Dept Head marks the day (10 Dec 2026)
+	"appr.day_decision_hr",
 }

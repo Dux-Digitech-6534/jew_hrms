@@ -49,6 +49,12 @@ const STATE: Record<string, [string, string]> = {
 const iw = (w: string, l: 0 | 1) => (ISSUE[w] ? ISSUE[w][l] : w);
 const sw = (w: string, l: 0 | 1) => (STATE[w] ? STATE[w][l] : w);
 const ISS = "(Late Arrival|Short Hours|Early Going|Late Coming Check-in|Late Coming|Missing Mark Out|Missing Mark In)";
+// day decision on Leave / Late-Early / On Duty requests (10 Dec 2026)
+const DAYD = "(Present|Half Day|Absent|Late Coming|Early Going)";
+const DAYD_HI: Record<string, string> = { "Present": "उपस्थित", "Half Day": "हाफ़ डे", "Absent": "अनुपस्थित", "Late Coming": "देर से आना", "Early Going": "जल्दी जाना" };
+const WHO: Record<string, [string, string]> = { "Department Head": ["डिपार्टमेंट हेड", "Dept Head"], "HR": ["HR", "HR"], "approver": ["अप्रूवर", "Approver"] };
+const dd = (w: string, l: 0 | 1) => (l === 0 ? DAYD_HI[w] || w : w);
+const who = (w: string, l: 0 | 1) => (WHO[w] ? WHO[w][l] : w);
 
 const PATTERNS: Pat[] = [
   { re: /^Your phone date \/ time is wrong by (\d+) minutes\. .*$/, hi: (m) => `आपके फ़ोन की तारीख / समय ${m[1]} मिनट गलत है। फ़ोन की Settings में 'Automatic date & time' चालू करें, फिर हाज़िरी लगाएँ।`, hing: (m) => `Aapke phone ki date / time ${m[1]} min galat hai. Phone Settings me 'Automatic date & time' ON karein, phir attendance lagayein.` },
@@ -106,6 +112,11 @@ const PATTERNS: Pat[] = [
   // attendance ring under "In at" (9 Dec 2026; "yesterday" = shift duty, a night shift marked out next morning)
   { re: /^Marked In yesterday at (\d{1,2}:\d{2})$/, hi: (m) => `कल ${m[1]} बजे मार्क इन किया`, hing: (m) => `Kal ${m[1]} baje Mark In kiya` },
   { re: /^Marked In at (\d{1,2}:\d{2})$/, hi: (m) => `${m[1]} बजे मार्क इन किया`, hing: (m) => `${m[1]} baje Mark In kiya` },
+  // Dept Head / HR marks the day of a Leave / Late-Early / On Duty request (10 Dec 2026)
+  { re: new RegExp("^Marked " + DAYD + " by (Department Head|HR|approver)\\.(?: (.+))?$"), hi: (m) => `${who(m[2], 0)} ने ${dd(m[1], 0)} लगाया।${m[3] ? " " + m[3] : ""}`, hing: (m) => `${who(m[2], 1)} ne ${m[1]} lagaya.${m[3] ? " " + m[3] : ""}` },
+  { re: new RegExp("^Sent to HR with your choice: " + DAYD + "\\.$"), hi: (m) => `आपकी पसंद (${dd(m[1], 0)}) के साथ HR को भेजा गया।`, hing: (m) => `Aapki choice (${m[1]}) ke saath HR ko bheja gaya.` },
+  { re: new RegExp("^(Late Coming|Early Going) on (\\S+): Marked " + DAYD + " by (Department Head|HR|approver)\\.(?: (.+))?$"), hi: (m) => `${iw(m[1], 0)} (${m[2]}): ${who(m[4], 0)} ने ${dd(m[3], 0)} लगाया।${m[5] ? " " + m[5] : ""}`, hing: (m) => `${m[1]} (${m[2]}): ${who(m[4], 1)} ne ${m[3]} lagaya.${m[5] ? " " + m[5] : ""}` },
+  { re: new RegExp("^On Duty (\\S+) to (\\S+): Marked " + DAYD + " by (Department Head|HR|approver)\\.(?: (.+))?$"), hi: (m) => `ऑन ड्यूटी ${m[1]} से ${m[2]}: ${who(m[4], 0)} ने ${dd(m[3], 0)} लगाया।${m[5] ? " " + m[5] : ""}`, hing: (m) => `On Duty ${m[1]} se ${m[2]}: ${who(m[4], 1)} ne ${m[3]} lagaya.${m[5] ? " " + m[5] : ""}` },
 ];
 
 const lookup = (lang: Lang, key: string): string | null => {

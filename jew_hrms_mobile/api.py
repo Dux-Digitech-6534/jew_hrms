@@ -1669,6 +1669,11 @@ def process_missing_attendance(days_back=None):
 			# stays unmarked (never Absent - mark_absent_unmarked skips check-in days)
 			# until the employee files their request and HR approves it.
 			summary["in_only_skipped"] = summary.get("in_only_skipped", 0) + 1
+	# requests decided as Present / Half Day / Absent / Late / Early while the day was still ahead: mark yesterday now
+	try:
+		summary["day_decisions"] = apply_due_day_decisions(add_to_date(today_d, days=-1))
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "JEW HRMS apply_due_day_decisions failed")
 	# app-users' unmarked working days -> Absent (safe scope: holidays/leave/existing skipped)
 	_mark_absent_unmarked(window_start, today_d, summary)
 	frappe.db.commit()
@@ -5762,13 +5767,19 @@ def get_pending_leaves():
 	          "description", "status", "half_day", "jew_hrms_approval_status", "current_approval_level", "reject_reason", "creation", "total_leave_days", "posting_date"]
 	pending = [APPROVAL_STATUSES["pending_dept_head"], APPROVAL_STATUSES["pending_md"],
 	           APPROVAL_STATUSES["pending_hr"], APPROVAL_STATUSES["pending_admin"]]
+	if _day_decision_ready("Leave Application"):
+		fields.append("jew_day_decision_dh")
 	rows = frappe.get_all("Leave Application", filters={"jew_hrms_approval_status": ["in", pending], "docstatus": 0},
 	                      fields=fields, order_by="from_date asc", limit_page_length=0, ignore_permissions=True)
 	result = []
 	for r in rows:
 		emp = frappe.get_doc("Employee", r.employee) if r.get("employee") else None
-		if _leave_stage_actor(r.get("jew_hrms_approval_status"), user, emp, name=r.name):
+		actor = _leave_stage_actor(r.get("jew_hrms_approval_status"), user, emp, name=r.name)
+		if actor:
 			r["approval_status"] = r.get("jew_hrms_approval_status") or r.status
+			# 10 Dec 2026: Present / Half Day / Absent / Late Coming / Early Going buttons (decide_request_day)
+			r["day_options"] = _day_options_leave(actor, r.employee, r.name)
+			r["dh_day_decision"] = r.get("jew_day_decision_dh")
 			# Same "leave taken in last 15 days" figure shown in the approval emails and
 			# on the Desk form - shown in the app too when this pending-leaves screen opens.
 			r["recent_leave_count"] = _recent_leave_days_count(r.employee, r.get("creation"), exclude_name=r.name)
@@ -7541,7 +7552,8 @@ def get_pending_on_duty():
 		frappe.throw(_("Permission denied"), frappe.PermissionError)
 	rows = frappe.get_list(
 		"Attendance Request", filters={"jew_od_status": ["in", ["Pending Dept Head", "Pending"]], "docstatus": 0},
-		fields=["name", "employee", "employee_name", "from_date", "to_date", "explanation", "half_day", "half_day_date", "custom_half_day_type"],
+		fields=["name", "employee", "employee_name", "from_date", "to_date", "explanation", "half_day", "half_day_date", "custom_half_day_type", "jew_od_status"]
+		       + (["jew_day_decision_dh"] if _day_decision_ready("Attendance Request") else []),
 		order_by="from_date asc, modified desc", limit_page_length=100, ignore_permissions=True,
 	)
 	# NP2/6J requests belong to the On Duty approver only; HR/admin keeps everything else
@@ -7551,6 +7563,8 @@ def get_pending_on_duty():
 	rows = [r for r in rows if _in_hod_scope(r["employee"])]   # HOD with the Admin role: only his own staff
 	for r in rows:
 		r["employee_name"] = r.get("employee_name") or frappe.db.get_value("Employee", r["employee"], "employee_name")
+		r["day_options"] = _day_options_on_duty(r)   # Present / Half Day / Absent / Late / Early (decide_request_day)
+		r["dh_day_decision"] = r.get("jew_day_decision_dh")
 	return _ok({"requests": rows})
 
 
@@ -8264,6 +8278,9 @@ def get_pending_late_early():
 		ignore_permissions=True,
 	)
 	_enrich_late_early_rows(rows)
+	ready = _day_decision_ready("JEW Late Early Application")
+	for r in rows:
+		r["day_options"] = ready   # the Department Head may mark the day (decide_request_day)
 	return _ok({"applications": rows})
 
 
@@ -8279,12 +8296,18 @@ def get_pending_late_early_hr():
 	rows = frappe.get_list(
 		"JEW Late Early Application",
 		filters={"status": "Pending HR"},
-		fields=["name", "employee", "employee_name", "application_type", "application_date", "expected_time", "shift_name", "reason", "status", "dept_head_approved_by", "dept_head_approved_on", "creation"],
+		fields=["name", "employee", "employee_name", "application_type", "application_date", "expected_time", "shift_name", "reason", "status", "dept_head_approved_by", "dept_head_approved_on", "creation"]
+		       + (["jew_day_decision_dh"] if _day_decision_ready("JEW Late Early Application") else []),
 		order_by="application_date asc, modified desc",
 		limit_page_length=100,
 		ignore_permissions=True,
 	)
 	_enrich_late_early_rows(rows)
+	ready = _day_decision_ready("JEW Late Early Application")
+	for r in rows:
+		# HR gets the day choices only where Rules Center "appr.day_decision_hr" is on (Indore Office)
+		r["day_options"] = ready and _day_decision_to_hr(r.get("employee")) and not _sole_approver(r.get("employee"), r.get("name"))
+		r["dh_day_decision"] = r.get("jew_day_decision_dh")
 	return _ok({"applications": rows})
 
 
@@ -8386,6 +8409,336 @@ def decide_late_early(name=None, decision=None, remarks=None):
 		return _ok({"name": doc.name, "status": doc.status}, "Application updated")
 
 	return _fail("This application has already been decided.", "invalid_status")
+
+
+# ---- Dept Head marks the day (10 Dec 2026) --------------------------------------------------------------------------------
+# Besides Approve / Reject, the Department Head (or a sole / On Duty approver) can decide a Leave, Late Coming / Early Going or
+# On Duty request by marking the day(s) Present, Half Day, Absent, Late Coming or Early Going - the same choices as
+# Regularization. That choice is final, except where HR Rules Center "appr.day_decision_hr" is on (Indore Office): there it goes
+# to HR only (never MD), and HR decides with the same choices. A leave decided this way is closed as not granted (no leave is
+# deducted); a Late / Early or On Duty request is Approved (Rejected when Absent). Days up to today are marked at once, later
+# days by the nightly job the night after each day (apply_due_day_decisions). Email one-click links stay Approve / Reject.
+DAY_DECISIONS = {"Present": ("Present", 0, 0), "Half Day": ("Half Day", 0, 0), "Absent": ("Absent", 0, 0),
+                 "Late Coming": ("Present", 1, 0), "Early Going": ("Present", 0, 1)}
+DAY_DECISION_KINDS = {"leave": "Leave Application", "late_early": "JEW Late Early Application", "on_duty": "Attendance Request"}
+
+
+def ensure_day_decision_fields():
+	"""One-time / idempotent: the three fields that hold the day decision on each request doctype."""
+	from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
+	opts = "\n" + "\n".join(DAY_DECISIONS)
+	after = {"Leave Application": "jew_hrms_approval_status", "JEW Late Early Application": "remarks", "Attendance Request": "jew_od_remarks"}
+	create_custom_fields({dt: [
+		{"fieldname": "jew_day_decision", "label": "Day marked as", "fieldtype": "Select", "options": opts, "read_only": 1, "no_copy": 1, "insert_after": after[dt]},
+		{"fieldname": "jew_day_decision_dh", "label": "Dept Head chose", "fieldtype": "Select", "options": opts, "read_only": 1, "no_copy": 1, "insert_after": "jew_day_decision"},
+		{"fieldname": "jew_day_decision_on", "label": "Day decided on", "fieldtype": "Datetime", "read_only": 1, "no_copy": 1, "insert_after": "jew_day_decision_dh"},
+	] for dt in after}, update=True)
+
+
+def _day_decision_ready(doctype):
+	try:
+		return frappe.db.has_column(doctype, "jew_day_decision")
+	except Exception:
+		return False
+
+
+def _day_decision_to_hr(employee):
+	"""HR Rules Center "appr.day_decision_hr" (on for the Indore Office project): the Dept Head's choice goes to HR."""
+	return bool(cint(_hr_rule("appr.day_decision_hr", 0, employee)))
+
+
+def _day_reason(decision, stage, remarks=None):
+	return "Marked {0} by {1}.".format(decision, stage) + (" " + remarks.strip() if remarks and remarks.strip() else "")
+
+
+def _holiday_dates(employee, from_date, to_date):
+	try:
+		from erpnext.setup.doctype.employee.employee import get_holiday_list_for_employee
+		hl = get_holiday_list_for_employee(employee, raise_exception=False)
+	except Exception:
+		hl = None
+	if not hl:
+		return set()
+	return {getdate(d) for d in frappe.get_all("Holiday", filters={"parent": hl, "holiday_date": ["between", [from_date, to_date]]}, pluck="holiday_date")}
+
+
+def _mark_decided_day(employee, day, decision, note):
+	"""Set one day's Attendance to the decided status (create + submit it when there is none). A day that is On Leave
+	through another approved leave is left alone. Never raises."""
+	status, late, early = DAY_DECISIONS[decision]
+	try:
+		meta = frappe.get_meta("Attendance")
+		att = frappe.db.get_value("Attendance", {"employee": employee, "attendance_date": getdate(day), "docstatus": ["<", 2]}, ["name", "status"], as_dict=True)
+		if att:
+			if att.status == "On Leave":
+				return None
+			upd = {"status": status}
+			if meta.has_field("late_entry"):
+				upd["late_entry"] = late
+			if meta.has_field("early_exit"):
+				upd["early_exit"] = early
+			if status != "Half Day" and meta.has_field("half_day_status"):
+				upd["half_day_status"] = None
+			frappe.db.set_value("Attendance", att.name, upd)
+			name = att.name
+		else:
+			emp = frappe.db.get_value("Employee", employee, ["company", "status"], as_dict=True) or frappe._dict()
+			if emp.get("status") and emp.status != "Active":
+				return None
+			doc = frappe.new_doc("Attendance")
+			doc.employee, doc.attendance_date, doc.status = employee, getdate(day), status
+			if emp.get("company"):
+				doc.company = emp.company
+			if late and meta.has_field("late_entry"):
+				doc.late_entry = 1
+			if early and meta.has_field("early_exit"):
+				doc.early_exit = 1
+			doc.insert(ignore_permissions=True)
+			doc.submit()
+			name = doc.name
+		frappe.get_doc("Attendance", name).add_comment("Info", note)
+		return name
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "JEW HRMS day decision -> attendance failed")
+		return None
+
+
+def _apply_day_decision(employee, from_date, to_date, decision, note):
+	"""Mark every working day of the request up to today; later days are marked by apply_due_day_decisions."""
+	start, end = getdate(from_date), min(getdate(to_date or from_date), getdate(today()))
+	if start > end:
+		return []
+	hol = _holiday_dates(employee, start, end)
+	done, d = [], start
+	while d <= end:
+		if d not in hol and _mark_decided_day(employee, d, decision, note):
+			done.append(str(d))
+		d = getdate(add_days(d, 1))
+	return done
+
+
+def apply_due_day_decisions(day=None):
+	"""Nightly (process_missing_attendance): a day that was still ahead when its request was decided is marked the night after."""
+	day = getdate(day or add_days(today(), -1))
+	day_start = datetime.combine(day, time.min)
+	done = 0
+	for doctype, f_from, f_to in (("Leave Application", "from_date", "to_date"), ("Attendance Request", "from_date", "to_date"),
+	                              ("JEW Late Early Application", "application_date", "application_date")):
+		if not _day_decision_ready(doctype):
+			continue
+		rows = frappe.get_all(doctype, filters=[[f_from, "<=", day], [f_to, ">=", day], ["docstatus", "<", 2], ["jew_day_decision", "is", "set"],
+		                                        ["jew_day_decision_on", "<", day_start]], fields=["name", "employee", "jew_day_decision"])
+		for r in rows:
+			if r.jew_day_decision not in DAY_DECISIONS or day in _holiday_dates(r.employee, day, day):
+				continue
+			if _mark_decided_day(r.employee, day, r.jew_day_decision, "{0} {1}: marked {2} (decided earlier).".format(doctype, r.name, r.jew_day_decision)):
+				done += 1
+	return done
+
+
+@frappe.whitelist()
+def decide_request_day(kind=None, name=None, decision=None, remarks=None):
+	"""App approval screens: decide a Leave / Late-Early / On Duty request by marking the day(s) (see DAY_DECISIONS above)."""
+	_require_login()
+	doctype = DAY_DECISION_KINDS.get(kind or "")
+	if not doctype or not name or decision not in DAY_DECISIONS:
+		return _fail("Request and a valid choice are required.", "validation_error")
+	if not frappe.db.exists(doctype, name):
+		return _fail("Request not found.", "not_found")
+	if not _day_decision_ready(doctype):
+		return _fail("This option is not set up yet. Please contact admin.", "not_configured")
+	remarks = (remarks or "").strip()
+	if kind == "leave":
+		return _day_decide_leave(name, decision, remarks)
+	if kind == "late_early":
+		return _day_decide_late_early(name, decision, remarks)
+	return _day_decide_on_duty(name, decision, remarks)
+
+
+def _day_options_leave(actor, employee, name=None):
+	if not actor or not _day_decision_ready("Leave Application"):
+		return False
+	if _sole_approver(employee, name) or actor[0] == "Department Head":
+		return True
+	return actor[0] == "HR" and _day_decision_to_hr(employee)
+
+
+def _day_decide_leave(name, decision, remarks):
+	doc = frappe.get_doc("Leave Application", name)
+	status = _leave_approval_status(doc)
+	if doc.docstatus != 0 or status in (APPROVAL_STATUSES["approved"], APPROVAL_STATUSES["cancelled"]) or str(doc.status) in ("Approved", "Cancelled", "Rejected"):
+		return _fail("This leave is already finalised.", "already_finalised")
+	employee_doc = frappe.get_doc("Employee", doc.employee)
+	user = frappe.session.user
+	actor = _leave_stage_actor(status, user, employee_doc, name=doc.name)
+	if not actor:
+		return _fail("You cannot decide this leave at its current stage.", "permission_denied")
+	if not _day_options_leave(actor, doc.employee, doc.name):
+		return _fail("Here you can only Approve or Reject.", "permission_denied")
+	sole = bool(_sole_approver(doc.employee, doc.name))
+	level = actor[0]
+	if level == "Department Head" and not sole and _day_decision_to_hr(doc.employee):
+		# Indore Office: the Dept Head's choice goes to HR (never MD); HR decides with the same choices
+		_set_if_has(doc, "dept_head_approved_by", user)
+		_set_if_has(doc, "dept_head_approved_on", now_datetime())
+		_set_if_has(doc, "dept_head_approval_remarks", _day_reason(decision, "Department Head", remarks))
+		doc.jew_day_decision_dh = decision
+		doc.jew_hrms_approval_status = APPROVAL_STATUSES["pending_hr"]
+		_set_if_has(doc, "current_approval_level", LEAVE_LEVELS["hr"])
+		_set_if_has(doc, "owner_stage_started_on", now_datetime())
+		doc.status = "Open"
+		doc.flags.ignore_validate = True
+		doc.save(ignore_permissions=True)
+		_notify_stage_advance(doc, employee_doc, "Department Head", _user_display_name(user), APPROVAL_STATUSES["pending_hr"])
+		frappe.db.commit()
+		return _ok({"approval_status": APPROVAL_STATUSES["pending_hr"]}, "Sent to HR with your choice: {0}.".format(decision))
+	stage = "approver" if sole else level
+	reason = _day_reason(decision, stage, remarks)
+	doc.status = "Rejected"   # the leave itself is not granted - nothing is deducted; the day(s) get the chosen status
+	_set_if_has(doc, "jew_hrms_approval_status", APPROVAL_STATUSES["rejected_dept_head"] if level == "Department Head" else APPROVAL_STATUSES["rejected_hr"])
+	_set_if_has(doc, "current_approval_level", LEAVE_LEVELS["rejected"])
+	_set_if_has(doc, "reject_reason", reason)
+	_set_if_has(doc, "rejected_by", user)
+	_set_if_has(doc, "rejection_level", level)
+	_set_if_has(doc, "rejection_date", now_datetime())
+	doc.jew_day_decision = decision
+	if level == "Department Head" or sole:
+		doc.jew_day_decision_dh = decision
+	doc.jew_day_decision_on = now_datetime()
+	doc.flags.ignore_permissions = True
+	doc.flags.ignore_validate = True
+	try:
+		if doc.docstatus == 0:
+			doc.submit()
+		else:
+			doc.save(ignore_permissions=True)
+	except Exception:
+		doc.save(ignore_permissions=True)
+	days = _apply_day_decision(doc.employee, doc.from_date, doc.to_date, decision, "Leave {0}: {1}".format(doc.name, reason))
+	_notify_rejection(doc, employee_doc, level, reason)
+	frappe.db.commit()
+	return _ok({"approval_status": doc.get("jew_hrms_approval_status"), "days_marked": days}, reason)
+
+
+def _day_decide_late_early(name, decision, remarks):
+	doc = frappe.get_doc("JEW Late Early Application", name)
+	employee_doc = frappe.get_doc("Employee", doc.employee)
+	user = frappe.session.user
+	sole_user = _is_sole_approver_user(doc.employee, name=doc.name)
+	sole = bool(_sole_approver(doc.employee, doc.name))
+	to_hr = _day_decision_to_hr(doc.employee) and not sole
+	now = get_datetime(now_datetime())
+	if doc.status == "Pending":
+		if not _is_dept_head_of(user, employee_doc) and not sole_user:
+			return _fail("You do not have permission.", "permission_denied")
+		stage = "approver" if sole_user else "Department Head"
+		doc.dept_head_approved_by, doc.dept_head_approved_on = user, now
+		doc.reviewed_by, doc.reviewed_on = user, now
+		doc.jew_day_decision_dh = decision
+		if to_hr:
+			doc.remarks = _day_reason(decision, "Department Head", remarks)
+			doc.status = "Pending HR"
+			doc.save(ignore_permissions=True)
+			_safe_insert_notification(doc.employee, "Late/Early application updated", f"{doc.application_type} on {doc.application_date}: approved by Department Head, pending HR.", "Info", "JEW Late Early Application", doc.name)
+			_send_late_early_hr_request_email(doc, employee_doc)
+			frappe.db.commit()
+			return _ok({"name": doc.name, "status": doc.status}, "Sent to HR with your choice: {0}.".format(decision))
+	elif doc.status == "Pending HR":
+		if not ((_is_workflow_hr() and to_hr) or sole_user):
+			return _fail("Here you can only Approve or Reject.", "permission_denied")
+		stage = "approver" if sole_user else "HR"
+		doc.hr_approved_by, doc.hr_approved_on = user, now
+		doc.reviewed_by, doc.reviewed_on = user, now
+	else:
+		return _fail("This application has already been decided.", "invalid_status")
+	reason = _day_reason(decision, stage, remarks)
+	doc.status = "Rejected" if decision == "Absent" else "Approved"
+	doc.remarks = reason
+	doc.jew_day_decision = decision
+	doc.jew_day_decision_on = now
+	doc.save(ignore_permissions=True)
+	days = _apply_day_decision(doc.employee, doc.application_date, doc.application_date, decision, "{0} {1}: {2}".format(doc.application_type, doc.name, reason))
+	_safe_insert_notification(doc.employee, "Late/Early application updated", f"{doc.application_type} on {doc.application_date}: {reason}", "Info", "JEW Late Early Application", doc.name)
+	_send_late_early_decision_email(doc, employee_doc, doc.status)
+	frappe.db.commit()
+	return _ok({"name": doc.name, "status": doc.status, "days_marked": days}, reason)
+
+
+def _od_day_options_user(employee, status):
+	"""May the current user mark the day on this On Duty request? The NP2/6J approver; where Rules Center sends the choice
+	to HR (Indore Office) whoever decides the current stage; otherwise only at the Department Head stage (or the one-step
+	Dept Head approver) and only the Dept Head himself or a Department Head with the admin role (own staff) - HR / admin
+	acting on a Dept Head stage keeps Approve / Reject."""
+	if _od_np26_employee(employee) or _day_decision_to_hr(employee):
+		return True
+	fdh = _od_final_dept_head(employee)
+	if not (fdh or status == "Pending Dept Head"):
+		return False
+	user = str(frappe.session.user).lower()
+	dh = str(_employee_dept_head_email(frappe.db.get_value("Employee", employee, ["name", "custom_dept_head_email"], as_dict=True)) or "").lower()
+	return user in (dh, str(fdh or "").lower()) or _hod_scope() is not None
+
+
+def _day_options_on_duty(row):
+	"""row: Attendance Request with employee + jew_od_status, shown to the current user in the pending On Duty screen."""
+	if not _day_decision_ready("Attendance Request"):
+		return False
+	return _od_day_options_user(row.get("employee"), row.get("jew_od_status"))
+
+
+def _day_decide_on_duty(name, decision, remarks):
+	doc = frappe.get_doc("Attendance Request", name)
+	status = doc.jew_od_status
+	if doc.docstatus != 0 or status not in ("Pending Dept Head", "Pending"):
+		return _fail("This request has already been decided.", "invalid_status")
+	employee_doc = frappe.get_doc("Employee", doc.employee)
+	user = str(frappe.session.user).lower()
+	np26 = _od_np26_employee(doc.employee)
+	one_step = np26 or bool(_od_final_dept_head(employee_doc))
+	allowed = user in [e.lower() for e in (_od_stage_recipients(doc, employee_doc) or [])] or (_can_access_admin() and _in_hod_scope(doc.employee))
+	if np26 and not _od_is_approver():
+		return _fail("Only the On Duty approver (Bharat Jha) can approve or reject an NP2 / 6J On Duty request.", "permission_denied")
+	if not np26 and not allowed:
+		return _fail("You do not have permission for this employee.", "permission_denied")
+	if not _od_day_options_user(doc.employee, status):
+		return _fail("Here you can only Approve or Reject.", "permission_denied")
+	if one_step:
+		stage = "approver" if np26 else "Department Head"
+	elif status == "Pending Dept Head":
+		stage = "Department Head"
+	else:
+		if not _day_decision_to_hr(doc.employee):
+			return _fail("Here you can only Approve or Reject.", "permission_denied")
+		stage = "HR"
+	date_range = "{0} to {1}".format(_fmt_dmy(doc.from_date), _fmt_dmy(doc.to_date))
+	doc.flags.ignore_validate = True   # only the decision fields change; HRMS request checks must not block it (nothing is submitted)
+	if stage == "Department Head" and not one_step and _day_decision_to_hr(doc.employee):
+		# Indore Office: the Dept Head's choice goes to the final approver (HR) with the same choices
+		doc.jew_day_decision_dh = decision
+		doc.jew_od_remarks = _day_reason(decision, "Department Head", remarks)
+		doc.jew_od_status = "Pending"
+		doc.save(ignore_permissions=True)
+		frappe.db.commit()
+		try:
+			_send_on_duty_request_email(doc, employee_doc)
+		except Exception:
+			frappe.log_error(frappe.get_traceback(), "JEW HRMS OD forward email failed")
+		_safe_insert_notification(doc.employee, "On Duty forwarded", f"On Duty {date_range}: Department Head approved; pending final approval.", "Info", "Attendance Request", doc.name)
+		return _ok({"name": doc.name, "status": "Pending"}, "Sent to HR with your choice: {0}.".format(decision))
+	reason = _day_reason(decision, stage, remarks)
+	# the request is closed without submitting it to HRMS (that would mark the days Present by itself); the chosen status is marked below
+	doc.jew_od_status = "Rejected" if decision == "Absent" else "Approved"
+	doc.jew_od_remarks = reason
+	doc.jew_day_decision = decision
+	if stage in ("Department Head", "approver"):
+		doc.jew_day_decision_dh = decision
+	doc.jew_day_decision_on = now_datetime()
+	doc.save(ignore_permissions=True)
+	doc.add_comment("Info", "On Duty {0} by {1}: {2}".format(doc.jew_od_status, _user_display_name(frappe.session.user), reason))
+	days = _apply_day_decision(doc.employee, doc.from_date, doc.to_date, decision, "On Duty {0}: {1}".format(doc.name, reason))
+	frappe.db.commit()
+	_safe_insert_notification(doc.employee, "On Duty request updated", f"On Duty {date_range}: {reason}", "Info", "Attendance Request", doc.name)
+	return _ok({"name": doc.name, "status": doc.jew_od_status, "days_marked": days}, reason)
 
 
 @frappe.whitelist(allow_guest=True)

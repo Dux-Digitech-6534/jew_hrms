@@ -166,4 +166,13 @@ export const DICT_6: Array<[string, string, string]> = [
   ["Please mark out of your current shift first.", "पहले अपनी चल रही शिफ़्ट का मार्क आउट करें।", "Pehle apni chal rahi shift ka Mark Out karein."],
   ["All shifts for today are already marked.", "आज की सभी शिफ़्ट पहले ही लग चुकी हैं।", "Aaj ki sabhi shifts pehle hi lag chuki hain."],
   ["Auto-resolved: full hours completed (shift duty).", "अपने आप निपटा: पूरे घंटे हो गए (शिफ़्ट ड्यूटी)।", "Apne aap resolve: poore ghante ho gaye (shift duty)."],
+  // Dept Head marks the day on Leave / Late-Early / On Duty requests (10 Dec 2026)
+  ["Or mark the day as", "या दिन ऐसे लगाएँ", "Ya din aise lagayein"],
+  ["Dept Head chose", "डिपार्टमेंट हेड ने चुना", "Dept Head ne chuna"],
+  ["Request updated.", "अनुरोध अपडेट हो गया।", "Request update ho gayi."],
+  ["Here you can only Approve or Reject.", "यहाँ आप सिर्फ़ मंज़ूर या अस्वीकार कर सकते हैं।", "Yahan aap sirf Approve ya Reject kar sakte hain."],
+  ["Request and a valid choice are required.", "अनुरोध और सही विकल्प ज़रूरी है।", "Request aur sahi option zaroori hai."],
+  ["Request not found.", "अनुरोध नहीं मिला।", "Request nahi mili."],
+  ["This option is not set up yet. Please contact admin.", "यह विकल्प अभी चालू नहीं है। कृपया एडमिन से संपर्क करें।", "Ye option abhi set up nahi hai. Please admin se contact karein."],
+  ["You cannot decide this leave at its current stage.", "इस स्टेज पर आप यह छुट्टी तय नहीं कर सकते।", "Is stage par aap ye leave decide nahi kar sakte."],
 ];

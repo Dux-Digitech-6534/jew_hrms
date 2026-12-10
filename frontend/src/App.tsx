@@ -2160,6 +2160,22 @@ function OnDuty({ data, flash, reload, caps }: any) {
   </>;
 }
 
+// 10 Dec 2026: besides Approve / Reject, the Department Head (and HR for Indore Office) can mark the day(s) of a Leave,
+// Late / Early or On Duty request - the same choices as Regularization. The server sends day_options when this user may.
+const DAY_CHOICES: Array<[string, string]> = [["Present", "Present"], ["Half Day", "Half day"], ["Absent", "Absent"], ["Late Coming", "Late coming"], ["Early Going", "Early going"]];
+function DayChoices({ kind, item, reload, runAction, isBusy, isAnyBusy }: any) {
+  if (!item?.day_options) return null;
+  const pick = async (decision: string) => {
+    await runAction(`day-${decision}-${item.name}`, async () => { await call(API.decideRequestDay, { kind, name: item.name, decision, remarks: "" }); await reload(); }, { successTitle: "Updated", successMessage: "Request updated.", errorTitle: "Update failed" });
+  };
+  return <div style={{ marginTop: 10 }}>
+    <div style={{ fontSize: 11, color: "var(--faint)", marginBottom: 6 }}>Or mark the day as</div>
+    <div style={{ display: "flex", gap: 9, flexWrap: "wrap" }}>
+      {DAY_CHOICES.map(([value, label]) => <button key={value} className="btn ghost sm" style={{ flex: 1, minWidth: 88 }} type="button" disabled={isAnyBusy} onClick={() => pick(value)}>{isBusy(`day-${value}-${item.name}`) ? "…" : label}</button>)}
+    </div>
+  </div>;
+}
+
 function OnDutyApproval({ requests, flash, reload }: any) {
   const { runAction, isBusy, isAnyBusy } = useActionRunner(flash);
   const decide = async (r: any, action: string) => {
@@ -2184,6 +2200,8 @@ function OnDutyApproval({ requests, flash, reload }: any) {
           <button className="btn ok sm" style={{ flex: 1, minWidth: 88 }} type="button" disabled={isAnyBusy} onClick={() => decide(r, "Approved")}>{isBusy(`Approved-${r.name}`) ? "…" : "Approve"}</button>
           <button className="btn danger sm" style={{ flex: 1, minWidth: 88 }} type="button" disabled={isAnyBusy} onClick={() => decide(r, "Rejected")}>Reject</button>
         </div>
+        {r.dh_day_decision && <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 8 }}>Dept Head chose: <b>{r.dh_day_decision}</b></div>}
+        <DayChoices kind="on_duty" item={r} reload={reload} runAction={runAction} isBusy={isBusy} isAnyBusy={isAnyBusy} />
       </div>
     )) : <div className="empty"><h3>All clear</h3><p>No pending On Duty requests.</p></div>}
   </>;
@@ -2958,6 +2976,7 @@ function LeaveApproval({ leaves, flash, reload }: any) {
           ["Balance of this leave type", l.ctx_leave_balance !== undefined && l.ctx_leave_balance !== null ? `${l.ctx_leave_balance} day(s)` : ""],
           ["Applied on", fmtApplied(l.creation)],
           ["Attendance this month", monthLine(l.ctx_month)],
+          ["Dept Head chose", l.dh_day_decision],
         ]} />
         {(l.recent_leave_count !== undefined && l.recent_leave_count !== null) && <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 6 }}>Leave taken in last 15 days (approved + pending): <b>{l.recent_leave_count} day(s)</b></div>}
         {(l.recent_leave_after_count !== undefined && l.recent_leave_after_count !== null) && <div style={{ fontSize: 11, color: "var(--muted)", marginTop: 2 }}>Leave in next 15 days (approved + pending): <b>{l.recent_leave_after_count} day(s)</b></div>}
@@ -2965,6 +2984,7 @@ function LeaveApproval({ leaves, flash, reload }: any) {
           <button className="btn ok sm" style={{ flex: 1 }} type="button" disabled={isAnyBusy} onClick={() => decide(l.name, true)}><Ic name="check" /> {isBusy(`approve-${l.name}`) ? "…" : st === "Pending Admin Approval" ? "Final approve" : "Approve"}</button>
           <button className="btn danger sm" style={{ flex: 1 }} type="button" disabled={isAnyBusy} onClick={() => decide(l.name, false)}><Ic name="close" /> {isBusy(`reject-${l.name}`) ? "…" : "Reject"}</button>
         </div>
+        <DayChoices kind="leave" item={l} reload={reload} runAction={runAction} isBusy={isBusy} isAnyBusy={isAnyBusy} />
       </div>;
     }) : <div className="empty"><h3>All clear</h3><p>No pending leave requests.</p></div>}
   </>;
@@ -2997,11 +3017,13 @@ function LateEarlyApproval({ items, flash, reload }: any) {
           ["Dept Head approved", a.dept_head_approved_by ? `${a.dept_head_approved_by} · ${fmtApplied(a.dept_head_approved_on)}` : ""],
           ["Applied on", fmtApplied(a.creation)],
           ["This month", monthLine(a.ctx_month)],
+          ["Dept Head chose", a.dh_day_decision],
         ]} />
         <div style={{ display: "flex", gap: 9, marginTop: 12 }}>
           <button className="btn ok sm" style={{ flex: 1 }} type="button" disabled={isAnyBusy} onClick={() => decide(a.name, true)}><Ic name="check" /> {isBusy(`approve-${a.name}`) ? "…" : "Approve"}</button>
           <button className="btn danger sm" style={{ flex: 1 }} type="button" disabled={isAnyBusy} onClick={() => decide(a.name, false)}><Ic name="close" /> {isBusy(`reject-${a.name}`) ? "…" : "Reject"}</button>
         </div>
+        <DayChoices kind="late_early" item={a} reload={reload} runAction={runAction} isBusy={isBusy} isAnyBusy={isAnyBusy} />
       </div>;
     }) : <div className="empty"><h3>All clear</h3><p>No pending Late Coming / Early Going requests.</p></div>}
   </>;
