@@ -68,7 +68,10 @@ export const API = {
   getPendingOnDuty: "jew_hrms_mobile.api.get_pending_on_duty",
   decideOnDuty: "jew_hrms_mobile.api.decide_on_duty",
   // 10 Dec 2026: mark the day(s) of a Leave / Late-Early / On Duty request (Present, Half Day, Absent, Late Coming, Early Going)
-  decideRequestDay: "jew_hrms_mobile.api.decide_request_day"
+  decideRequestDay: "jew_hrms_mobile.api.decide_request_day",
+  // 10 Dec 2026: phone binding - Dept Head / HR approve a new phone
+  getPendingPhoneRequests: "jew_hrms_mobile.api.get_pending_phone_requests",
+  decidePhoneRequest: "jew_hrms_mobile.api.decide_phone_request"
 } as const;
 
 type Params = Record<string, unknown>;

@@ -62,6 +62,7 @@ r("mark.phone_time_max", "mark", "Punch time and GPS", "Block punch when phone t
 r("mark.mock_gps", "mark", "Punch time and GPS", "Fake (mock) GPS", "Block = refuse a punch whose GPS is the exact same point as on another day with a tiny accuracy (fake-location apps). Flag only = shown in Punch audit", "select", "Block", source="api.py _mock_gps_reason", options=["Block", "Flag only"])
 r("mark.device_days", "mark", "Punch time and GPS", "One phone = one employee (days)", "A phone another employee punched from in this many days cannot punch for someone else (0 = off). Set 0 for one employee to allow a shared phone", "int", 30, source="api.py _device_other_employee")
 r("mark.od_office", "mark", "Manual changes and regularization", "Half-day OD + office minimum hours", "This many office hours = Present", "float", 2, source="api.py:749")
+r("mark.phone_binding", "mark", "Punch time and GPS", "Phone binding (only the registered phone)", "On = every employee punches only from his registered phone (bound automatically the first time). Any other phone is refused and a request goes to the Dept Head (Admin > Phone approvals) and HR by mail. Off for an employee = any phone (one phone = one employee still applies)", "check", 1, source="api.py _phone_check")
 r("mark.min_out_minutes", "mark", "Punch time and GPS", "Mark Out only after (minutes from Mark In)", "Mark Out is refused until this many minutes after the Mark In it closes (stops marking IN and OUT together). 0 = off", "int", 30, source="api.py mark_attendance (MIN_OUT_MINUTES)")
 # 9 Dec 2026: staff on rotating 3 shifts (WTP pump / dosing operators). Set per Employee (or Project / Company) with an override.
 SHIFT_WORK_OPTIONS = ["Normal (office timing)", "Shift duty - 1 IN/OUT a day", "Shift duty - 2 IN/OUT a day"]
@@ -215,4 +216,6 @@ WIRED = {
 	"a.lookalike", "a.lookalike_gap",
 	# round 10 – anti-fraud Phase 1 (10 Dec 2026)
 	"audit.fraud_mail", "a.dup_face_block", "a.dup_face_flag", "mark.min_out_minutes",
+	# round 11 – phone binding (10 Dec 2026)
+	"mark.phone_binding",
 }

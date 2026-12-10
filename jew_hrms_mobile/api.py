@@ -179,7 +179,7 @@ def _attendance_logger():
 # (latitude, longitude, GPS accuracy, nearest site, distance) and why.
 PUNCH_REJECT_STAGES = {"geofence_failed", "location_not_assigned", "face_template_missing", "face_verification_failed",
 	"face_image_missing", "liveness_failed", "attendance_sequence_blocked", "inactive_employee", "employee_resolution_failed",
-	"duplicate_checkin_blocked", "phone_time_mismatch", "mock_gps_blocked", "shared_device_blocked", "lookalike_blocked", "out_too_soon"}
+	"duplicate_checkin_blocked", "phone_time_mismatch", "mock_gps_blocked", "shared_device_blocked", "lookalike_blocked", "out_too_soon", "new_phone_blocked"}
 # Mark In / Mark Out is refused when the phone clock differs from the server clock by more than this many seconds
 # (phone date / time set by hand to hide coming late or leaving early).
 PHONE_TIME_MAX_DIFF_SECONDS = 300
@@ -593,6 +593,187 @@ def _device_other_employee(employee, device_id):
 		return None
 
 
+# ---- Phone binding (10 Dec 2026) ------------------------------------------------------------------------------------------------
+# Every employee punches from ONE registered phone (the app's device id). The first phone is bound automatically (at go-live:
+# the phone each employee used most in the last 30 days; new staff: their first punch). A punch from any other phone - a new
+# phone, the ID logged in on someone else's phone, or the app's data cleared - is refused and a request goes to the employee's
+# Dept Head (app: Phone approvals) and HR by mail; once approved, that phone becomes the registered one.
+# Rules Center "mark.phone_binding" (on; can be switched off per employee / project).
+PHONE_FIELDS = ("jew_phone_id", "jew_phone_info", "jew_phone_bound_on", "jew_phone_request_id", "jew_phone_request_info", "jew_phone_request_on")
+PHONE_NOT_REGISTERED_MSG = ("This is not your registered phone. A request to use this phone has been sent to your Dept Head and HR. "
+                            "You can mark attendance from it after approval, or use your registered phone.")
+
+
+def ensure_phone_fields():
+	"""One-time / idempotent: the Employee fields that hold the registered phone and a pending new-phone request."""
+	from frappe.custom.doctype.custom_field.custom_field import create_custom_fields
+	f = lambda name, label, ftype, after: {"fieldname": name, "label": label, "fieldtype": ftype, "read_only": 1, "no_copy": 1, "insert_after": after}
+	create_custom_fields({"Employee": [
+		{"fieldname": "jew_phone_section", "label": "Attendance phone", "fieldtype": "Section Break", "insert_after": "user_id", "collapsible": 1},
+		f("jew_phone_id", "Registered phone (app id)", "Data", "jew_phone_section"),
+		f("jew_phone_info", "Registered phone", "Data", "jew_phone_id"),
+		f("jew_phone_bound_on", "Registered on", "Datetime", "jew_phone_info"),
+		f("jew_phone_request_id", "New phone waiting for approval (app id)", "Data", "jew_phone_bound_on"),
+		f("jew_phone_request_info", "New phone waiting for approval", "Data", "jew_phone_request_id"),
+		f("jew_phone_request_on", "New phone requested on", "Datetime", "jew_phone_request_info"),
+	]}, update=True)
+
+
+def _phone_ready():
+	try:
+		return frappe.db.has_column("Employee", "jew_phone_id")
+	except Exception:
+		return False
+
+
+def _clean_device(device_id):
+	import re as _re_mod
+	return _re_mod.sub(r"[^A-Za-z0-9_-]", "", str(device_id or ""))[:64]
+
+
+def _phone_label(user_agent=None):
+	"""Short phone description from the browser's user agent, e.g. 'Android 14 · Chrome 131 · V2502' / 'iPhone · iOS 18.7'."""
+	import re as _re_mod
+	ua = str(user_agent or "")
+	parts = []
+	m = _re_mod.search(r"Android ([\d.]+);\s*([^;)]+)", ua)
+	if m:
+		parts += ["Android " + m.group(1), m.group(2).replace("Build", "").strip()]
+	elif "iPhone" in ua:
+		m = _re_mod.search(r"OS ([\d_]+)", ua)
+		parts += ["iPhone", "iOS " + m.group(1).replace("_", ".") if m else "iOS"]
+	m = _re_mod.search(r"(Chrome|CriOS|Firefox|Version)/([\d]+)", ua)
+	if m:
+		parts.append(("Safari" if m.group(1) == "Version" else m.group(1)) + " " + m.group(2))
+	return " · ".join(p for p in parts if p)[:140] or ua[:140]
+
+
+def _phone_check(employee_doc, device_id):
+	"""None = this phone may punch. A message = refused (not the registered phone; request sent)."""
+	dev = _clean_device(device_id)
+	if not dev or not _phone_ready() or not cint(_hr_rule("mark.phone_binding", 1, employee_doc.name)):
+		return None
+	row = frappe.db.get_value("Employee", employee_doc.name, ["jew_phone_id", "jew_phone_request_id", "jew_phone_info"], as_dict=True) or {}
+	try:
+		ua = frappe.get_request_header("User-Agent") or ""
+	except Exception:
+		ua = ""
+	if not row.get("jew_phone_id"):
+		frappe.db.set_value("Employee", employee_doc.name, {"jew_phone_id": dev, "jew_phone_info": _phone_label(ua), "jew_phone_bound_on": now_datetime()},
+		                    update_modified=False)
+		return None
+	if row.get("jew_phone_id") == dev:
+		return None
+	if row.get("jew_phone_request_id") != dev:
+		frappe.db.set_value("Employee", employee_doc.name, {"jew_phone_request_id": dev, "jew_phone_request_info": _phone_label(ua),
+		                                                     "jew_phone_request_on": now_datetime()}, update_modified=False)
+	frappe.db.commit()
+	_phone_request_mail(employee_doc, row.get("jew_phone_info"), _phone_label(ua), dev)
+	return PHONE_NOT_REGISTERED_MSG
+
+
+def _phone_request_mail(employee_doc, old_info, new_info, dev):
+	"""Mail the Dept Head + HR (once a day per employee and phone) and put a notice in the Dept Head's app."""
+	try:
+		key = "jew_phone_req_mail:{0}:{1}:{2}".format(employee_doc.name, dev, today())
+		if frappe.cache().get_value(key):
+			return
+		frappe.cache().set_value(key, 1, expires_in_sec=26 * 3600)
+		_alert_dept_head(employee_doc, "New phone approval - your staff", "{0} ({1}) tried to mark attendance from a new phone ({2}). Approve or reject it in Admin > Phone approvals.".format(
+			employee_doc.employee_name, employee_doc.name, new_info or "unknown phone"))
+		to = []
+		head = _employee_dept_head_email(employee_doc)
+		for em in ([head] if head else []) + list(_hr_emails() or []):
+			if em and "@" in em and em.lower() not in [x.lower() for x in to]:
+				to.append(em)
+		if not to:
+			return
+		esc = frappe.utils.escape_html
+		msg = ("<p><b>New phone approval needed</b></p><table style='font-size:13px'>"
+		       "<tr><td style='color:#64707a;padding-right:10px'>Employee</td><td><b>{0} ({1})</b></td></tr>"
+		       "<tr><td style='color:#64707a;padding-right:10px'>Registered phone</td><td><b>{2}</b></td></tr>"
+		       "<tr><td style='color:#64707a;padding-right:10px'>New phone</td><td><b>{3}</b></td></tr>"
+		       "<tr><td style='color:#64707a;padding-right:10px'>When</td><td><b>{4}</b></td></tr></table>"
+		       "<p>The attendance was NOT marked. Open the JEW HRMS app &gt; Admin &gt; <b>Phone approvals</b> to approve or reject this phone. "
+		       "Approve only if the employee really changed his phone - someone else's phone or a cleared app also shows up here.</p>").format(
+			esc(employee_doc.employee_name or ""), esc(employee_doc.name), esc(old_info or "-"), esc(new_info or "-"), now_datetime().strftime("%d-%m-%Y %H:%M"))
+		frappe.sendmail(recipients=to, subject="New phone approval needed - {0} ({1})".format(employee_doc.employee_name or employee_doc.name, employee_doc.name),
+		                message=msg, sender=_hrms_sender_email(), reference_doctype="Employee", reference_name=employee_doc.name)
+	except Exception:
+		frappe.log_error(title="JEW HRMS phone request mail failed", message=traceback.format_exc())
+
+
+def _can_decide_phone(employee, user=None):
+	u = user or frappe.session.user
+	if _is_workflow_hr(u) or (_can_access_admin(u) and _in_hod_scope(employee, u)):
+		return True
+	try:
+		return _is_dept_head_of(u, frappe.get_doc("Employee", employee))
+	except Exception:
+		return False
+
+
+@frappe.whitelist()
+def get_pending_phone_requests():
+	_require_login()
+	if not _phone_ready():
+		return _ok({"requests": []})
+	rows = frappe.get_all("Employee", filters={"status": "Active", "jew_phone_request_id": ["is", "set"]},
+	                      fields=["name", "employee_name", "designation", "department", "jew_phone_info", "jew_phone_bound_on", "jew_phone_request_info", "jew_phone_request_on"],
+	                      order_by="jew_phone_request_on desc", limit_page_length=0)
+	out = [r for r in rows if r.get("jew_phone_request_on") and _can_decide_phone(r.name)]
+	return _ok({"requests": out})
+
+
+@frappe.whitelist()
+def decide_phone_request(employee=None, decision=None, remarks=None):
+	_require_login()
+	if not employee or decision not in ("Approved", "Rejected") or not _phone_ready():
+		return _fail("Employee and a valid decision are required.", "validation_error")
+	if not _can_decide_phone(employee):
+		return _fail("You do not have permission for this employee.", "permission_denied")
+	row = frappe.db.get_value("Employee", employee, ["jew_phone_request_id", "jew_phone_request_info", "jew_phone_info"], as_dict=True) or {}
+	if not row.get("jew_phone_request_id"):
+		return _fail("There is no new phone waiting for approval.", "not_found")
+	clear = {"jew_phone_request_id": None, "jew_phone_request_info": None, "jew_phone_request_on": None}
+	if decision == "Approved":
+		clear.update({"jew_phone_id": row.jew_phone_request_id, "jew_phone_info": row.jew_phone_request_info, "jew_phone_bound_on": now_datetime()})
+	frappe.db.set_value("Employee", employee, clear, update_modified=False)
+	frappe.get_doc("Employee", employee).add_comment("Info", "Attendance phone {0} by {1}: new phone {2} (was {3}).{4}".format(
+		decision.lower(), _user_display_name(frappe.session.user), row.jew_phone_request_info or "-", row.jew_phone_info or "-", (" " + remarks) if remarks else ""))
+	_safe_insert_notification(employee, "Attendance phone", "Your new phone was approved for attendance." if decision == "Approved"
+	                          else "Your new phone was not approved. Please use your registered phone.", "Info", "Employee", employee)
+	frappe.db.commit()
+	return _ok({"employee": employee, "decision": decision}, "Phone approved." if decision == "Approved" else "Phone rejected.")
+
+
+def bind_current_phones(days=30, dry_run=True):
+	"""Go-live: bind every active employee who has no registered phone yet to the phone he punched from most in the last
+	`days` days (Punch audit). Employees without punches are bound at their first punch."""
+	if not _phone_ready():
+		return {"error": "fields missing"}
+	rows = frappe.db.sql("""select employee, device_id, max(device_model) model, max(os_version) os, max(browser) br, count(*) n, max(punch_time) last,
+		sum(punch_time >= %s) n7 from `tabJEW Punch Audit` where punch_time >= %s and ifnull(device_id, '') != '' group by employee, device_id""",
+		(add_days(today(), -7), add_days(today(), -days)), as_dict=True)
+	best = {}
+	for r in rows:
+		# the phone used most in the last 7 days (someone who changed his phone recently keeps the new one), then in `days`, then the latest
+		b = best.get(r.employee)
+		if not b or (cint(r.n7), r.n, r.last) > (cint(b.n7), b.n, b.last):
+			best[r.employee] = r
+	done = 0
+	for emp, r in best.items():
+		if frappe.db.get_value("Employee", emp, "status") != "Active" or frappe.db.get_value("Employee", emp, "jew_phone_id"):
+			continue
+		info = " · ".join(x for x in (r.model, r.os, r.br) if x)[:140]
+		if not dry_run:
+			frappe.db.set_value("Employee", emp, {"jew_phone_id": r.device_id, "jew_phone_info": info, "jew_phone_bound_on": now_datetime()}, update_modified=False)
+		done += 1
+	if not dry_run:
+		frappe.db.commit()
+	return {"bound": done, "employees_with_phones": len(best)}
+
+
 def _alert_dept_head(employee_doc, title, message):
 	"""One app notification a day per employee + title to the employee's Dept Head (blocked punch tries). Best effort."""
 	try:
@@ -625,6 +806,7 @@ FRAUD_KINDS = {
 	"scan_lockout": "Live scan failed again and again (possible video / photo)",
 	"face_unusual": "Face far from this employee's usual",
 	"duplicate_face": "Face already registered on another employee",
+	"face_fail": "Face did not match 3 times today",
 }
 FRAUD_SERIOUS = {"other_face", "fake_gps", "shared_phone", "duplicate_face"}
 FACE_UNUSUAL_GAP = 0.15        # face match this much above the employee's own median = "face_unusual" mail (never blocks)
@@ -2004,6 +2186,7 @@ def capabilities():
 		"can_register_face": is_admin or is_dept_head,
 		"can_self_register_face": bool(employee) and _face_approval.self_register_enabled(employee.name),
 		"can_approve_face": _face_approval.can_approve(),
+		"can_approve_phone": bool(is_dept_head or _is_workflow_hr() or _can_access_admin()),   # 10 Dec 2026: Phone approvals
 		"can_manage_locations": is_admin or is_dept_head,
 		"can_manage_masters": is_admin or is_dept_head,
 		"can_apply_leave_for_others": _can_access_admin(),
@@ -2175,6 +2358,12 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 				log_type.title(), _other.get("employee_name") or _other.get("employee"), _other.get("employee")), details={"Phone (app id)": device_id})
 			return _fail("This phone is already used for attendance by {0}. One phone can mark attendance for only one employee. Use your own phone or contact HR.".format(
 				_other.get("employee_name") or _other.get("employee")), "shared_device_blocked")
+		# 10 Dec 2026: phone binding - only the employee's registered phone; another phone needs Dept Head approval (_phone_check)
+		_phone_msg = _phone_check(employee, device_id)
+		if _phone_msg:
+			context.update({"device_id": device_id})
+			_log_attendance_debug("new_phone_blocked", context)
+			return _fail(_phone_msg, "new_phone_pending")
 
 		face_profile = _active_face(employee.name)
 		context["face_template_exists"] = bool(face_profile)
@@ -2227,6 +2416,7 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 		if not matched:
 			_log_attendance_debug("face_verification_failed", context)
 			# 10 Dec 2026: a refused face that is clearly ANOTHER employee (e.g. Vinayak on Vishnu's phone) is mailed too
+			_nm = None
 			try:
 				if face_result.get("distance") is not None and str(_hr_rule("a.lookalike", "Block", employee.name) or "Block") != "Off":
 					_nm = _lookalike_other(employee.name, _punch_encoding, face_result.get("distance"))
@@ -2236,6 +2426,18 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 							log_type.title(), _nm_name, _nm[0], face_result.get("distance"), _nm[1]), photo=image_payload, details={"Phone (app id)": device_id})
 			except Exception:
 				frappe.log_error(frappe.get_traceback(), "JEW HRMS refused-face alert failed")
+			# and 3 face failures in one day (somebody else trying, or a bad registered photo) - mail with the last photo
+			try:
+				if face_result.get("distance") is not None:
+					_fk = "jew_face_fail:{0}:{1}".format(employee.name, today())
+					_fn = cint(frappe.cache().get_value(_fk)) + 1
+					frappe.cache().set_value(_fk, _fn, expires_in_sec=26 * 3600)
+					if _fn >= 3 and not _nm:
+						_fraud_alert(employee, "face_fail", "The face did not match {0} times today (last face match {1}, limit {2}). Somebody else may be trying, "
+						             "or the registered photo needs to be taken again.".format(_fn, face_result.get("distance"), face_result.get("threshold")),
+						             photo=image_payload, details={"Phone (app id)": device_id})
+			except Exception:
+				frappe.log_error(frappe.get_traceback(), "JEW HRMS face-fail alert failed")
 			return _fail(face_result.get("message", "Face did not match. Please scan again with a clear face image."), face_result.get("code", "face_not_matched"), {"face": face_result})
 
 		# 10 Dec 2026: someone else's face (look-alike check, see _lookalike_other) - Rules Center "a.lookalike"

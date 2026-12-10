@@ -16,6 +16,7 @@ type Caps = {
   can_register_face: boolean;
   can_self_register_face?: boolean;
   can_approve_face?: boolean;
+  can_approve_phone?: boolean;
   can_manage_locations: boolean;
   can_approve_leave: boolean;
   can_approve_late_early?: boolean;
@@ -39,7 +40,7 @@ type Caps = {
 };
 
 type View =
-  | "dashboard" | "attendance" | "history" | "leave" | "lateEarly" | "regularizationRequest" | "admin" | "face" | "selfFace" | "faceApproval" | "location"
+  | "dashboard" | "attendance" | "history" | "leave" | "lateEarly" | "regularizationRequest" | "admin" | "face" | "selfFace" | "faceApproval" | "phoneApproval" | "location"
   | "leaveApproval" | "lateEarlyApproval" | "lateEarlyApprovalHr" | "cancellationApproval" | "leavePolicy" | "shiftPolicy" | "regularization" | "employees" | "approvers" | "onDuty" | "onDutyApproval" | "myDecisions" | "teamLeaves"
   | "notifications" | "profile" | "settings";
 
@@ -306,6 +307,7 @@ const navMeta: Record<View, { title: string; sub: string; nav?: string; back?: b
   face: { title: "Face register", sub: "Enroll template", nav: "admin", back: true },
   selfFace: { title: "My face", sub: "Register for approval", nav: "profile", back: true },
   faceApproval: { title: "Face approvals", sub: "Approve employee photos", nav: "admin", back: true },
+  phoneApproval: { title: "Phone approvals", sub: "Approve new phones for attendance", nav: "admin", back: true },
   location: { title: "Geofence", sub: "Work sites", nav: "admin", back: true },
   leaveApproval: { title: "Leave approval", sub: "Pending requests", nav: "admin", back: true },
   lateEarlyApproval: { title: "Late/Early approval", sub: "Pending requests", nav: "admin", back: true },
@@ -520,6 +522,10 @@ export default function App() {
       const fa = await call(API.getPendingFaceApprovals);
       setAdminData((prev: any) => ({ ...prev, faceApprovals: fa.requests || [] }));
     }
+    if (next === "phoneApproval" && caps.can_approve_phone) {
+      const pr = await call(API.getPendingPhoneRequests);
+      setAdminData((prev: any) => ({ ...prev, phoneRequests: pr.requests || [] }));
+    }
     if (next === "location" && caps.can_manage_locations) {
       const locations = await call(API.getLocations);
       const employees = await call(API.getEmployeeList);
@@ -574,6 +580,7 @@ export default function App() {
     if (next === "face" && !caps.can_register_face) { flash("Not permitted", "You do not have access to face registration."); return; }
     if (next === "selfFace" && !caps.can_self_register_face) { flash("Not permitted", "Face self-registration is not enabled for you."); return; }
     if (next === "faceApproval" && !caps.can_approve_face) { flash("Not permitted", "You do not have access to face approvals."); return; }
+    if (next === "phoneApproval" && !caps.can_approve_phone) { flash("Not permitted", "You do not have access to phone approvals."); return; }
     if (next === "location" && !caps.can_manage_locations) { flash("Not permitted", "You do not have access to location setup."); return; }
     if (next === "employees" && !caps.can_view_admin) { flash("Not permitted", "You do not have access to employee list."); return; }
     if (next === "approvers" && !caps.can_view_approvers) { flash("Not permitted", "You do not have access to this admin screen."); return; }
@@ -714,6 +721,7 @@ export default function App() {
             {view === "face" && (caps.can_view_admin && caps.can_register_face ? <FaceAdmin employees={adminData.employees || []} flash={flash} selectedEmployee={selectedEmployee} onCameraActiveChange={setCameraActive} /> : <NotPermitted />)}
             {view === "selfFace" && (caps.can_self_register_face ? <SelfFace flash={flash} me={session?.employee} onCameraActiveChange={setCameraActive} /> : <NotPermitted />)}
             {view === "faceApproval" && (caps.can_approve_face ? <FaceApproval requests={adminData.faceApprovals || []} flash={flash} reload={() => open("faceApproval")} /> : <NotPermitted />)}
+            {view === "phoneApproval" && (caps.can_approve_phone ? <PhoneApproval requests={adminData.phoneRequests || []} flash={flash} reload={() => open("phoneApproval")} /> : <NotPermitted />)}
             {view === "location" && (caps.can_view_admin && caps.can_manage_locations ? <LocationAdmin data={adminData} setData={setAdminData} flash={flash} reload={() => open("location")} caps={caps} /> : <NotPermitted />)}
             {view === "leaveApproval" && (caps.can_view_admin && caps.can_approve_leave ? <LeaveApproval leaves={adminData.pendingLeaves || []} flash={flash} reload={() => open("leaveApproval")} /> : <NotPermitted />)}
             {view === "lateEarlyApproval" && (caps.can_view_admin && caps.can_approve_late_early ? <LateEarlyApproval items={adminData.pendingLateEarly || []} flash={flash} reload={() => open("lateEarlyApproval")} /> : <NotPermitted />)}
@@ -871,6 +879,7 @@ function MenuDrawer({ open, caps, active, session, openView, onClose, onLogout }
     caps.can_view_approvers && { view: "approvers", label: "Approvers", icon: "check" },
     caps.can_register_face && { view: "face", label: "Face register", icon: "camera" },
     caps.can_approve_face && { view: "faceApproval", label: "Face approvals", icon: "check" },
+    caps.can_approve_phone && { view: "phoneApproval", label: "Phone approvals", icon: "check" },
     caps.can_manage_locations && { view: "location", label: "Locations / geofence", icon: "pin" },
     caps.can_manage_leave_policy && { view: "leavePolicy", label: "Leave policy", icon: "leaf" },
     caps.can_manage_shift_policy && { view: "shiftPolicy", label: "Shift policy", icon: "clock" },
@@ -2313,6 +2322,7 @@ function Admin({ open, caps, data }: any) {
       {caps.can_view_approvers && <Mod icon="check" title="Approvers" sub="MD, HR & Department Heads" onClick={() => open("approvers")} />}
       {caps.can_register_face && <Mod icon="camera" title="Face register" sub="Enroll employee templates" onClick={() => open("face")} />}
       {caps.can_approve_face && <Mod icon="check" cyan title="Face approvals" sub="Approve employees' face photos" onClick={() => open("faceApproval")} />}
+      {caps.can_approve_phone && <Mod icon="check" cyan title="Phone approvals" sub="Approve new phones for attendance" onClick={() => open("phoneApproval")} />}
       {caps.can_manage_locations && <Mod icon="pin" cyan title="Locations / geofence" sub="Assign work sites" onClick={() => open("location")} />}
       {caps.can_manage_leave_policy && <Mod icon="leaf" title="Leave policy" sub="Configure leave types" onClick={() => open("leavePolicy")} />}
       {caps.can_manage_shift_policy && <Mod icon="clock" cyan title="Shift policy" sub="Late / early / short rules" onClick={() => open("shiftPolicy")} />}
@@ -3314,6 +3324,33 @@ function FaceApproval({ requests, flash, reload }: any) {
       <button className="btn ghost" type="button" disabled={isAnyBusy} onClick={() => decide(r, "Rejected")}><Ic name="close" /> Reject</button>
     </div>
   </div>)}</>;
+}
+
+// 10 Dec 2026 phone binding: a punch from any phone other than the registered one is refused and waits here for the Dept Head / HR
+function PhoneApproval({ requests, flash, reload }: any) {
+  const { runAction, isBusy, isAnyBusy } = useActionRunner(flash);
+  const decide = async (r: any, decision: "Approved" | "Rejected") => {
+    await runAction(`phone-${r.name}-${decision}`, async () => { await call(API.decidePhoneRequest, { employee: r.name, decision }); await reload(); },
+      { successTitle: decision === "Approved" ? "Phone approved" : "Phone rejected", successMessage: decision === "Approved" ? "The employee can now mark attendance from the new phone." : "The employee keeps the registered phone.", errorTitle: "Action failed" });
+  };
+  if (!requests.length) return <div className="empty"><h3>No phone requests</h3><p>Nothing is waiting for your approval.</p></div>;
+  return <>
+    <p className="sub" style={{ marginBottom: 12 }}>Approve only if the employee really changed his phone. Someone else's phone or a cleared app also shows up here.</p>
+    {requests.map((r: any) => <div className="card" key={r.name} style={{ marginBottom: 12 }}>
+      <strong>{r.employee_name}</strong>
+      <div style={{ fontSize: 11.5, color: "var(--muted)" }}>{r.name}{r.designation ? ` · ${r.designation}` : ""}</div>
+      <ApprovalDetails reason="Use a new phone for attendance" reasonLabel="Request" rows={[
+        ["Registered phone", r.jew_phone_info || "—"],
+        ["Registered on", fmtApplied(r.jew_phone_bound_on)],
+        ["New phone", r.jew_phone_request_info || "—"],
+        ["Requested on", fmtApplied(r.jew_phone_request_on)],
+      ]} />
+      <div style={{ display: "flex", gap: 9, marginTop: 12 }}>
+        <button className="btn ok" type="button" disabled={isAnyBusy} onClick={() => decide(r, "Approved")}><Ic name="check" /> {isBusy(`phone-${r.name}-Approved`) ? "Saving…" : "Approve"}</button>
+        <button className="btn ghost" type="button" disabled={isAnyBusy} onClick={() => decide(r, "Rejected")}><Ic name="close" /> {isBusy(`phone-${r.name}-Rejected`) ? "Saving…" : "Reject"}</button>
+      </div>
+    </div>)}
+  </>;
 }
 
 function Settings({ theme, setTheme, onLogout }: any) {
