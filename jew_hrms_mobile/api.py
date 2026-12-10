@@ -664,12 +664,57 @@ def _phone_check(employee_doc, device_id):
 		return None
 	if row.get("jew_phone_id") == dev:
 		return None
+	_record_phone_request(employee_doc, dev, ua, row)
+	return PHONE_NOT_REGISTERED_MSG
+
+
+def _record_phone_request(employee_doc, dev, ua=None, row=None):
+	"""Keep this phone as the employee's pending new-phone request and mail the Dept Head + HR (once a day per phone)."""
+	row = row or frappe.db.get_value("Employee", employee_doc.name, ["jew_phone_id", "jew_phone_request_id", "jew_phone_info"], as_dict=True) or {}
 	if row.get("jew_phone_request_id") != dev:
 		frappe.db.set_value("Employee", employee_doc.name, {"jew_phone_request_id": dev, "jew_phone_request_info": _phone_label(ua),
 		                                                     "jew_phone_request_on": now_datetime()}, update_modified=False)
 	frappe.db.commit()
 	_phone_request_mail(employee_doc, row.get("jew_phone_info"), _phone_label(ua), dev)
-	return PHONE_NOT_REGISTERED_MSG
+
+
+# ---- Login lock (10 Dec 2026): the app cannot even be LOGGED IN on a phone / browser that is not the employee's registered phone
+# (incognito, another browser and cleared app data all get a new app id). Two rules, both in login() and get_session_user() (an
+# open session on a wrong phone is logged out the next time the app opens):
+#   1. the registered phone of ANOTHER employee - refused for everybody (only the "Administrator" account is exempt); mailed
+#   2. not the own registered phone - refused, and a new-phone request goes to the Dept Head + HR. Dept Heads, HR, admins and
+#      System Managers are exempt from THIS rule only (they open the app on a laptop for approvals); their punches still need
+#      their registered phone. Rules Center "mark.phone_login_lock" (on; per employee).
+PHONE_LOGIN_MSG = ("This ID can be used only on its registered phone. A request to use this phone has been sent to your Dept Head and HR - "
+                   "you can log in here after approval, or use your registered phone.")
+PHONE_OF_OTHER_MSG = "This phone is registered to another employee. Log in only with your own ID on your own phone."
+LOGIN_LOCK_EXEMPT_ROLES = {"JEW HRMS Admin", "JEW HRMS HR", "JEW HRMS Owner", "System Manager"}
+
+
+def _login_phone_block(user, device_id):
+	"""(message, code) when this user may not use the app on this phone / browser, else None."""
+	try:
+		dev = _clean_device(device_id)
+		if not dev or not user or user in ("Administrator", "Guest") or not _phone_ready():
+			return None
+		emp = frappe.db.get_value("Employee", {"user_id": user, "status": "Active"}, ["name", "jew_phone_id"], as_dict=True)
+		if not emp or not cint(_hr_rule("mark.phone_login_lock", 1, emp.name)):
+			return None
+		other = frappe.db.get_value("Employee", {"status": "Active", "jew_phone_id": dev, "name": ["!=", emp.name]}, ["name", "employee_name"], as_dict=True)
+		if other:
+			_fraud_alert(frappe.get_doc("Employee", emp.name), "shared_phone", "Tried to LOG IN to the app on the registered phone of {0} ({1}). The login was refused.".format(
+				other.employee_name, other.name), details={"Phone (app id)": dev})
+			return PHONE_OF_OTHER_MSG, "phone_of_other_employee"
+		if emp.jew_phone_id and emp.jew_phone_id != dev and not (set(frappe.get_roles(user)) & LOGIN_LOCK_EXEMPT_ROLES or _is_any_dept_head(user)):
+			try:
+				ua = frappe.get_request_header("User-Agent") or ""
+			except Exception:
+				ua = ""
+			_record_phone_request(frappe.get_doc("Employee", emp.name), dev, ua)
+			return PHONE_LOGIN_MSG, "device_not_registered"
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "JEW HRMS login phone check failed")
+	return None
 
 
 def _phone_request_mail(employee_doc, old_info, new_info, dev):
@@ -2146,12 +2191,17 @@ def process_missing_attendance(days_back=None):
 
 
 @frappe.whitelist(allow_guest=True)
-def login(email=None, password=None):
+def login(email=None, password=None, device_id=None):
 	if not email or not password:
 		return _fail("Email and password are required", "validation_error")
 	try:
 		manager = LoginManager()
 		manager.authenticate(user=email, pwd=password)
+		# 10 Dec 2026 login lock: right password, but not on this phone / browser (see _login_phone_block) - no session is made
+		blocked = _login_phone_block(manager.user, device_id)
+		if blocked:
+			frappe.local.response.http_status_code = 403
+			return _fail(blocked[0], blocked[1])
 		manager.post_login()
 		return _ok({"user": frappe.session.user, "roles": list(_roles())}, "Login successful")
 	except Exception:
@@ -2160,8 +2210,17 @@ def login(email=None, password=None):
 
 
 @frappe.whitelist()
-def get_session_user():
+def get_session_user(device_id=None):
 	_require_login()
+	# 10 Dec 2026 login lock: a session opened on a wrong phone / browser (incognito, desk login, before the lock) is logged out
+	blocked = _login_phone_block(frappe.session.user, device_id)
+	if blocked:
+		try:
+			frappe.local.login_manager.logout()
+		except Exception:
+			pass
+		frappe.local.response.http_status_code = 403
+		return _fail(blocked[0], blocked[1])
 	employee = _get_employee_for_user()
 	return _ok({"user": frappe.session.user, "roles": list(_roles()), "employee": _employee_payload(employee) if employee else None})
 

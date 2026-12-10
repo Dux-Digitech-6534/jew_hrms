@@ -63,6 +63,7 @@ r("mark.mock_gps", "mark", "Punch time and GPS", "Fake (mock) GPS", "Block = ref
 r("mark.device_days", "mark", "Punch time and GPS", "One phone = one employee (days)", "A phone another employee punched from in this many days cannot punch for someone else (0 = off). Set 0 for one employee to allow a shared phone", "int", 30, source="api.py _device_other_employee")
 r("mark.od_office", "mark", "Manual changes and regularization", "Half-day OD + office minimum hours", "This many office hours = Present", "float", 2, source="api.py:749")
 r("mark.phone_binding", "mark", "Punch time and GPS", "Phone binding (only the registered phone)", "On = every employee punches only from his registered phone (bound automatically the first time). Any other phone is refused and a request goes to the Dept Head (Admin > Phone approvals) and HR by mail. Off for an employee = any phone (one phone = one employee still applies)", "check", 1, source="api.py _phone_check")
+r("mark.phone_login_lock", "mark", "Punch time and GPS", "Login only on the registered phone", "On = the app cannot be logged in on another employee's registered phone (everybody), nor on any phone / browser other than the employee's own registered phone (incognito, another browser, cleared app) - a new-phone request goes to the Dept Head + HR. Dept Heads, HR, admins and System Managers may still log in elsewhere (laptop approvals); their punches still need their registered phone", "check", 1, source="api.py _login_phone_block")
 r("mark.min_out_minutes", "mark", "Punch time and GPS", "Mark Out only after (minutes from Mark In)", "Mark Out is refused until this many minutes after the Mark In it closes (stops marking IN and OUT together). 0 = off", "int", 30, source="api.py mark_attendance (MIN_OUT_MINUTES)")
 # 9 Dec 2026: staff on rotating 3 shifts (WTP pump / dosing operators). Set per Employee (or Project / Company) with an override.
 SHIFT_WORK_OPTIONS = ["Normal (office timing)", "Shift duty - 1 IN/OUT a day", "Shift duty - 2 IN/OUT a day"]
@@ -223,4 +224,6 @@ WIRED = {
 	"mark.phone_binding",
 	# round 12 – SFace strict identity (10 Dec 2026)
 	"a.face_engine", "a.sface_min",
+	# round 13 – login lock (10 Dec 2026)
+	"mark.phone_login_lock",
 }

@@ -442,14 +442,17 @@ export default function App() {
       resetSessionState(); setLoggedIn(false); return;
     }
     try {
-      const user = await call(API.getSessionUser);
+      const user = await call(API.getSessionUser, { device_id: getDeviceId() });
       const c = await call<Caps>(API.capabilities);
       setSession(user);
       setCaps(applyAdminRoleVisibility(c, user?.roles));
       setLoggedIn(true);
       try { setDashboard(await call(API.getDashboard)); } catch { setDashboard(null); }
-    } catch {
+    } catch (error) {
       resetSessionState(); setLoggedIn(false);
+      // login lock: this session was on a phone / browser that is not the employee's registered phone - the server logged it out
+      const m = cleanErrorMessage(error);
+      if (/registered phone|registered to another employee/i.test(m)) flash("Login blocked", m);
     }
   };
 
@@ -775,7 +778,8 @@ function Login({ onDone, flash }: { onDone: () => void; flash: (title: string, m
     if (busy) return;
     setBusy(true);
     try {
-      await call(API.login, { email: username, password });
+      // 10 Dec 2026 login lock: the server allows the app only on the employee's registered phone (this app id)
+      await call(API.login, { email: username, password, device_id: getDeviceId() });
       if (rememberPassword) localStorage.setItem(REMEMBER_LOGIN_KEY, JSON.stringify({ username, password }));
       else localStorage.removeItem(REMEMBER_LOGIN_KEY);
       flash("Login successful", "Welcome to Jain Engineering Works HRMS");
