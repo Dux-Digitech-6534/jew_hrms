@@ -691,14 +691,23 @@ PHONE_OF_OTHER_MSG = "This phone is registered to another employee. Log in only 
 LOGIN_LOCK_EXEMPT_ROLES = {"JEW HRMS Admin", "JEW HRMS HR", "JEW HRMS Owner", "System Manager"}
 
 
+APP_RELOAD_MSG = "Please close the app fully, open it again and try again."
+
+
 def _login_phone_block(user, device_id):
 	"""(message, code) when this user may not use the app on this phone / browser, else None."""
 	try:
 		dev = _clean_device(device_id)
-		if not dev or not user or user in ("Administrator", "Guest") or not _phone_ready():
+		if not user or user in ("Administrator", "Guest") or not _phone_ready():
 			return None
 		emp = frappe.db.get_value("Employee", {"user_id": user, "status": "Active"}, ["name", "jew_phone_id"], as_dict=True)
 		if not emp or not cint(_hr_rule("mark.phone_login_lock", 1, emp.name)):
+			return None
+		if not dev:
+			# no app id = an app page from before the lock (or a hand-made call): it cannot prove the phone. Every current app
+			# sends one (0 punches without it in 7 days) - reopening the app loads the new page. Exempt users as below.
+			if emp.jew_phone_id and not (set(frappe.get_roles(user)) & LOGIN_LOCK_EXEMPT_ROLES or _is_any_dept_head(user)):
+				return APP_RELOAD_MSG, "app_reload_needed"
 			return None
 		other = frappe.db.get_value("Employee", {"status": "Active", "jew_phone_id": dev, "name": ["!=", emp.name]}, ["name", "employee_name"], as_dict=True)
 		if other:
