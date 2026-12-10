@@ -408,18 +408,74 @@ def _save_face_image(employee, face_image, attached_to_name=None):
 	return file_doc.file_url
 
 
-def _verify_face(employee, face_image, encoding=None):
+def _verify_face(employee, face_image, encoding=None, with_encoding=False):
 	profile = _active_face(employee)
 	if not profile:
 		return False, {"code": "face_not_registered", "message": "Face is not registered."}
 	if encoding is not None:
 		# active live scan already produced the encoding of the frame it chose - just compare
 		result = verify_encoding(employee, encoding, profile.face_encoding or profile.face_template or "[]")
+		if with_encoding:
+			result["_encoding"] = encoding
 		return bool(result.get("ok")), result
 	if not face_image:
 		return False, {"code": "no_face_detected", "message": "Start scan and keep your face inside the frame."}
-	result = verify_face(employee, face_image, profile.face_encoding or profile.face_template or "[]")
+	result = verify_face(employee, face_image, profile.face_encoding or profile.face_template or "[]", return_encoding=with_encoding)
 	return bool(result.get("ok")), result
+
+
+# ---- Someone else's face: look-alike check (10 Dec 2026) -----------------------------------------------------------------------
+# The face check alone only asks "is this face close enough to the employee who is punching?". On 10 Dec Vinayak Badodiya marked
+# Vishnu Dangi's IN on Vishnu's own phone with his own face (0.57 to Vishnu, 0.27 to himself - the two look alike to the model).
+# Every punch face is now also compared with all registered faces of active employees: when it is clearly closer to ANOTHER
+# employee (by Rules Center "a.lookalike_gap") than to the one punching, Rules Center "a.lookalike" decides - Block (punch
+# refused) / Flag only (punch allowed) - and the Dept Head(s) are alerted either way. A few ms per punch (numpy, ~170 faces).
+LOOKALIKE_GAP = 0.15
+_FACE_MATRIX = {"sig": None, "ids": [], "matrix": None}
+
+
+def _registered_face_matrix():
+	"""(employee ids, N x 128 matrix) of the active registered faces of active employees - rebuilt only when faces change."""
+	import numpy as np
+	q = """from `tabJEW Employee Face` f join `tabEmployee` e on e.name = f.employee where f.is_active = 1 and e.status = 'Active'"""
+	sig = frappe.db.sql("select count(*), max(f.modified) " + q)[0]
+	sig = (sig[0], str(sig[1]))
+	if _FACE_MATRIX["sig"] != sig:
+		ids, vecs = [], []
+		for r in frappe.db.sql("select f.employee, f.face_encoding, f.face_template " + q, as_dict=True):
+			try:
+				v = np.array(json.loads(r.face_encoding or r.face_template or "[]"), dtype="float64")
+			except Exception:
+				continue
+			if v.shape == (128,):
+				ids.append(r.employee)
+				vecs.append(v)
+		_FACE_MATRIX.update({"sig": sig, "ids": ids, "matrix": np.stack(vecs) if vecs else None})
+	return _FACE_MATRIX["ids"], _FACE_MATRIX["matrix"]
+
+
+def _lookalike_other(employee, encoding, own_distance):
+	"""(other employee, distance) when this punch face is clearly closer to another active employee's registered face than to
+	the punching employee's own (own_distance), and within the face match limit; else None."""
+	if encoding is None or own_distance in (None, ""):
+		return None
+	import numpy as np
+	ids, matrix = _registered_face_matrix()
+	if matrix is None:
+		return None
+	d = np.linalg.norm(matrix - np.array(encoding, dtype="float64"), axis=1)
+	other, other_d = None, None
+	for i in np.argsort(d):
+		if ids[i] != employee:
+			other, other_d = ids[i], float(d[i])
+			break
+	if other is None:
+		return None
+	from jew_hrms_mobile.face_service import _face_tolerance
+	gap = flt(_hr_rule("a.lookalike_gap", LOOKALIKE_GAP)) or LOOKALIKE_GAP
+	if other_d <= _face_tolerance() and other_d < flt(own_distance) - gap:
+		return other, round(other_d, 4)
+	return None
 
 
 def _assigned_locations(employee):
@@ -1913,7 +1969,8 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 			return _fail("No face detected. Please keep your face inside the frame.", "no_face_detected")
 
 		_t_face = _perf()
-		matched, face_result = _verify_face(employee.name, image_payload, encoding=live_encoding)
+		matched, face_result = _verify_face(employee.name, image_payload, encoding=live_encoding, with_encoding=True)
+		_punch_encoding = face_result.pop("_encoding", None) if isinstance(face_result, dict) else None   # never sent back / stored
 		# 05-12-2026: keep the live scan's photo / screen score for Punch audit (flag "SCREEN"; never blocks)
 		if _live_passive and isinstance(face_result, dict) and not face_result.get("liveness"):
 			face_result["liveness"] = _live_passive
@@ -1928,6 +1985,32 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 		if not matched:
 			_log_attendance_debug("face_verification_failed", context)
 			return _fail(face_result.get("message", "Face did not match. Please scan again with a clear face image."), face_result.get("code", "face_not_matched"), {"face": face_result})
+
+		# 10 Dec 2026: someone else's face (look-alike check, see _lookalike_other) - Rules Center "a.lookalike"
+		_la, _la_mode = None, "Off"
+		try:
+			_la_mode = str(_hr_rule("a.lookalike", "Block", employee.name) or "Block")
+			if _la_mode != "Off":
+				_la = _lookalike_other(employee.name, _punch_encoding, face_result.get("distance"))
+		except Exception:
+			_la = None
+			frappe.log_error(frappe.get_traceback(), "JEW HRMS look-alike check failed")
+		if _la:
+			_other_name = frappe.db.get_value("Employee", _la[0], "employee_name") or _la[0]
+			context.update({"lookalike_employee": _la[0], "lookalike_distance": _la[1], "lookalike_mode": _la_mode})
+			_la_msg = "{0} ({1}) tried Mark {2} at {3} with a face that matches {4} ({5}). {6}".format(
+				employee.employee_name, employee.name, log_type.title(), now_datetime().strftime("%H:%M"), _other_name, _la[0],
+				"The punch was refused." if _la_mode == "Block" else "The punch was allowed - please check it.")
+			_alert_dept_head(employee, "Someone else's face - your staff", _la_msg)
+			try:
+				_alert_dept_head(frappe.get_doc("Employee", _la[0]), "Someone else's face - your staff", _la_msg)
+			except Exception:
+				pass
+			if _la_mode == "Block":
+				_log_attendance_debug("lookalike_blocked", context)
+				return _fail("This face matches another employee ({0}). Every employee must mark attendance with their own face. Please contact your Dept Head.".format(_other_name),
+				             "face_other_employee", {"face": face_result})
+			_log_attendance_debug("lookalike_flagged", context)
 
 		locations = _assigned_locations(employee.name)
 		context["assigned_locations_count"] = len(locations)

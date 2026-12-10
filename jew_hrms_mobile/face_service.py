@@ -187,12 +187,15 @@ def register_face(employee, image_data):
 	return _result(True, "success", "Face registered successfully.", employee=employee, encoding=extracted["encoding"])
 
 
-def verify_face(employee, image_data, saved_encoding):
+def verify_face(employee, image_data, saved_encoding, return_encoding=False):
 	extracted = extract_face_encoding(image_data, employee=employee, with_liveness=True)
 	if not extracted.get("ok"):
 		return extracted
 	compare = compare_face(saved_encoding, extracted["encoding"])
 	compare["employee"] = employee
+	if return_encoding:
+		# 10 Dec 2026: the punch face for the look-alike check (api._lookalike_other); the caller removes it before replying
+		compare["_encoding"] = extracted["encoding"]
 	live = extracted.get("liveness")
 	if live:
 		compare["liveness"] = live

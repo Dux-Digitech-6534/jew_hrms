@@ -141,6 +141,9 @@ r("a.live_heads", "audit", "Face and liveness", "Live face check reviewers (Dept
 r("a.live_hr", "audit", "Face and liveness", "Live face check reviewers (HR side)", "", "json", "[]", legacy="conf:jew_hrms_live_check_hr", source="site_config jew_hrms_live_check_hr", levels="")
 r("audit.live_check", "audit", "Face and liveness", "Live face check (blink) for everyone", "On = every employee does the live face scan (blink) on Mark In / Mark Out. Off = only employees ticked in Punch audit > Live check", "check", 0, source="liveness_service.rule_on · Employee.custom_live_face_check")
 r("audit.flash_check", "audit", "Face and liveness", "Screen colour check (stops video / screen replay)", "After the live scan the screen glows 3 random colours. A real face reflects them; a video played on another phone or laptop does not. Off / Flag only (written to the liveness log) / Block (punch refused)", "select", "Off", source="liveness_active.flash_mode", options=["Off", "Flag only", "Block"])
+# 10 Dec 2026: Vishnu Dangi's IN was marked on his phone with Vinayak Badodiya's face (0.57 to Vishnu, 0.27 to Vinayak)
+r("a.lookalike", "audit", "Face and liveness", "Someone else's face (look-alike check)", "Every punch face is also compared with the registered faces of all active employees. When it is clearly closer to ANOTHER employee than to the one punching (by the gap below): Block = punch refused, Flag only = punch allowed; the Dept Head is alerted in both. Off = not checked (e.g. twins: set Off for that employee)", "select", "Block", source="api.py _lookalike_other / mark_attendance", options=["Block", "Flag only", "Off"])
+r("a.lookalike_gap", "audit", "Face and liveness", "Look-alike gap", "How much closer (face distance) another employee's face must be than the employee's own before the look-alike check acts. Higher = fewer stops", "float", 0.15, source="api.py _lookalike_other", levels="")
 r("a.screen_score", "audit", "Flags", "Photo / screen suspect: face score below", "Punch audit flags a punch whose live-scan face score (photo / video check) is below this. Real faces usually score above 1. Report only, never blocks", "float", 0, source="punch_audit.py _compute_flags", levels="")
 r("a.flash_delta", "audit", "Face and liveness", "Screen colour check sensitivity", "Smallest colour change on the face that counts as a real face (higher = stricter)", "float", 0.01, source="liveness_active._flash_check", levels="")
 r("a.mock_acc", "audit", "Flags", "Mock GPS accuracy limit (m)", "A GPS point repeated exactly on another day with accuracy at or below this is fake GPS (blocked / flagged)", "float", 3, source="api.py _mock_gps_reason · punch_audit.py", levels="")
@@ -203,4 +206,6 @@ WIRED = {
 	"mark.shift_work", "mark.night_out_hours",
 	# round 8 – Dept Head marks the day (10 Dec 2026)
 	"appr.day_decision_hr",
+	# round 9 – someone else's face (look-alike check, 10 Dec 2026)
+	"a.lookalike", "a.lookalike_gap",
 }

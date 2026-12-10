@@ -175,4 +175,6 @@ export const DICT_6: Array<[string, string, string]> = [
   ["Request not found.", "अनुरोध नहीं मिला।", "Request nahi mili."],
   ["This option is not set up yet. Please contact admin.", "यह विकल्प अभी चालू नहीं है। कृपया एडमिन से संपर्क करें।", "Ye option abhi set up nahi hai. Please admin se contact karein."],
   ["You cannot decide this leave at its current stage.", "इस स्टेज पर आप यह छुट्टी तय नहीं कर सकते।", "Is stage par aap ye leave decide nahi kar sakte."],
+  // someone else's face - look-alike check (10 Dec 2026)
+  ["Someone else's face - your staff", "किसी और का चेहरा - आपकी टीम", "Kisi aur ka chehra - aapki team"],
 ];
