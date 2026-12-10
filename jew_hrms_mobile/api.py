@@ -179,7 +179,7 @@ def _attendance_logger():
 # (latitude, longitude, GPS accuracy, nearest site, distance) and why.
 PUNCH_REJECT_STAGES = {"geofence_failed", "location_not_assigned", "face_template_missing", "face_verification_failed",
 	"face_image_missing", "liveness_failed", "attendance_sequence_blocked", "inactive_employee", "employee_resolution_failed",
-	"duplicate_checkin_blocked", "phone_time_mismatch", "mock_gps_blocked", "shared_device_blocked", "lookalike_blocked", "out_too_soon", "new_phone_blocked"}
+	"duplicate_checkin_blocked", "phone_time_mismatch", "mock_gps_blocked", "shared_device_blocked", "lookalike_blocked", "out_too_soon", "new_phone_blocked", "sface_other_employee"}
 # Mark In / Mark Out is refused when the phone clock differs from the server clock by more than this many seconds
 # (phone date / time set by hand to hide coming late or leaving early).
 PHONE_TIME_MAX_DIFF_SECONDS = 300
@@ -2413,12 +2413,49 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 			"matched": bool(matched),
 			"face_code": face_result.get("code"),
 		})
+
+		# 10 Dec 2026: STRICT identity with SFace (sface_service; Rules Center "a.face_engine" = "SFace strict"): the face must match
+		# the logged-in employee AND he must be the best match among ALL registered faces. When SFace cannot decide (no models,
+		# no SFace feature for this employee, no face found) the dlib result above stays.
+		_sf = None
+		# only a plain match / no-match is re-decided; any other refusal of the check above (two faces, photo / screen, ...) stays
+		if face_result.get("code") in ("success", "face_not_matched") and str(_hr_rule("a.face_engine", "SFace strict", employee.name) or "SFace strict") == "SFace strict":
+			try:
+				from jew_hrms_mobile import sface_service
+				_sf = sface_service.identify(employee.name, image_payload, flt(_hr_rule("a.sface_min", sface_service.SFACE_MIN)) or sface_service.SFACE_MIN)
+			except Exception:
+				_sf = None
+				frappe.log_error(frappe.get_traceback(), "JEW HRMS SFace identity failed")
+		if _sf:
+			face_result["sface"] = {"own": _sf["own"], "min": _sf["min"], "reason": _sf["reason"]}   # the other employee is never sent to the phone
+			context.update({"sface_own": _sf["own"], "sface_other": _sf["other"], "sface_other_sim": _sf["other_sim"], "sface_reason": _sf["reason"]})
+			if _sf["reason"] == "other_employee":
+				_o_name = frappe.db.get_value("Employee", _sf["other"], "employee_name") or _sf["other"]
+				_o_msg = "{0} ({1}) tried Mark {2} at {3} with a face that matches {4} ({5}). The punch was refused.".format(
+					employee.employee_name, employee.name, log_type.title(), now_datetime().strftime("%H:%M"), _o_name, _sf["other"])
+				_alert_dept_head(employee, "Someone else's face - your staff", _o_msg)
+				try:
+					_alert_dept_head(frappe.get_doc("Employee", _sf["other"]), "Someone else's face - your staff", _o_msg)
+				except Exception:
+					pass
+				_fraud_alert(employee, "other_face", "Tried Mark {0} with a face that is {1} ({2}): SFace match {3} for {1}, only {4} for this employee.".format(
+					log_type.title(), _o_name, _sf["other"], _sf["other_sim"], _sf["own"]), photo=image_payload, details={"Phone (app id)": device_id})
+				_log_attendance_debug("sface_other_employee", context)
+				return _fail("This face matches another employee ({0}). Every employee must mark attendance with their own face. Please contact your Dept Head.".format(_o_name),
+				             "face_other_employee", {"face": face_result})
+			matched = bool(_sf["ok"])
+			context["matched"] = matched
+			if matched:
+				face_result.update({"ok": True, "matched": True, "code": "success"})
+			else:
+				face_result.update({"ok": False, "matched": False, "code": "face_not_matched", "message": "Face did not match. Please scan again with a clear face image."})
+
 		if not matched:
 			_log_attendance_debug("face_verification_failed", context)
 			# 10 Dec 2026: a refused face that is clearly ANOTHER employee (e.g. Vinayak on Vishnu's phone) is mailed too
 			_nm = None
 			try:
-				if face_result.get("distance") is not None and str(_hr_rule("a.lookalike", "Block", employee.name) or "Block") != "Off":
+				if not _sf and face_result.get("distance") is not None and str(_hr_rule("a.lookalike", "Block", employee.name) or "Block") != "Off":
 					_nm = _lookalike_other(employee.name, _punch_encoding, face_result.get("distance"))
 					if _nm:
 						_nm_name = frappe.db.get_value("Employee", _nm[0], "employee_name") or _nm[0]
@@ -2434,7 +2471,8 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 					frappe.cache().set_value(_fk, _fn, expires_in_sec=26 * 3600)
 					if _fn >= 3 and not _nm:
 						_fraud_alert(employee, "face_fail", "The face did not match {0} times today (last face match {1}, limit {2}). Somebody else may be trying, "
-						             "or the registered photo needs to be taken again.".format(_fn, face_result.get("distance"), face_result.get("threshold")),
+						             "or the registered photo needs to be taken again.".format(
+						                 _fn, ("SFace {0}".format(_sf["own"]) if _sf else face_result.get("distance")), (_sf["min"] if _sf else face_result.get("threshold"))),
 						             photo=image_payload, details={"Phone (app id)": device_id})
 			except Exception:
 				frappe.log_error(frappe.get_traceback(), "JEW HRMS face-fail alert failed")
@@ -2444,7 +2482,7 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 		_la, _la_mode = None, "Off"
 		try:
 			_la_mode = str(_hr_rule("a.lookalike", "Block", employee.name) or "Block")
-			if _la_mode != "Off":
+			if _la_mode != "Off" and not _sf:   # SFace strict above already made sure nobody else is a better match
 				_la = _lookalike_other(employee.name, _punch_encoding, face_result.get("distance"))
 		except Exception:
 			_la = None
@@ -2580,7 +2618,7 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 		# normally 0.29) is mailed to the Dept Head + HR with the photo - it never blocks
 		try:
 			_fd = face_result.get("distance")
-			if _fd is not None:
+			if _fd is not None and not _sf:   # with SFace strict the employee was already the best match of all registered faces
 				_hist = sorted(flt(x) for x in frappe.db.sql_list("""select face_distance from `tabJEW Punch Audit` where employee = %s
 					and face_distance > 0 and ifnull(checkin, '') != %s order by creation desc limit 30""", (employee.name, doc.name)))
 				if len(_hist) >= 8:

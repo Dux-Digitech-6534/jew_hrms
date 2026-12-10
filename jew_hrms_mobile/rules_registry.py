@@ -146,6 +146,9 @@ r("audit.flash_check", "audit", "Face and liveness", "Screen colour check (stops
 # 10 Dec 2026: Vishnu Dangi's IN was marked on his phone with Vinayak Badodiya's face (0.57 to Vishnu, 0.27 to Vinayak)
 r("a.lookalike", "audit", "Face and liveness", "Someone else's face (look-alike check)", "Every punch face is also compared with the registered faces of all active employees. When it is clearly closer to ANOTHER employee than to the one punching (by the gap below): Block = punch refused, Flag only = punch allowed; the Dept Head is alerted in both. Off = not checked (e.g. twins: set Off for that employee)", "select", "Block", source="api.py _lookalike_other / mark_attendance", options=["Block", "Flag only", "Off"])
 r("a.lookalike_gap", "audit", "Face and liveness", "Look-alike gap", "How much closer (face distance) another employee's face must be than the employee's own before the look-alike check acts. Higher = fewer stops", "float", 0.15, source="api.py _lookalike_other", levels="")
+# 10 Dec 2026: strict identity with OpenCV SFace (sface_service.py)
+r("a.face_engine", "audit", "Face and liveness", "Face check engine", "SFace strict = the punch face must match the logged-in employee (SFace) AND he must be the best match among ALL registered faces, else the punch is refused (someone else's face is mailed to the Dept Head + HR). dlib (old) = the earlier check (limit + look-alike). Set dlib (old) for one employee if SFace keeps refusing him", "select", "SFace strict", source="sface_service.identify / api.mark_attendance", options=["SFace strict", "dlib (old)"])
+r("a.sface_min", "audit", "Face and liveness", "SFace match limit (similarity)", "Lowest SFace similarity with the employee's own registered face that counts as a match (OpenCV's own value 0.363; higher = stricter)", "float", 0.363, source="sface_service.SFACE_MIN", levels="")
 # 10 Dec 2026: anti-fraud Phase 1
 r("audit.fraud_mail", "audit", "Fraud mail", "Mail Dept Head + HR on caught tries", "Every caught bogus try mails the employee's Dept Head and HR with the scan photo, once a day per employee and kind. All catches = someone else's face, fake GPS, another employee's phone, live-scan lock-out (blink signal missed again and again), face far from the employee's usual, face already registered on another employee. Serious only = the first three + duplicate face. Off = no mail", "select", "All catches", source="api.py _fraud_alert", options=["All catches", "Serious only", "Off"], levels="")
 r("a.dup_face_block", "audit", "Fraud mail", "Registration: same face on another employee - refuse below", "A face being registered that is this close (face distance) to another active employee's registered face is refused (same person on two records / registering for someone else)", "float", 0.35, source="api.py _duplicate_face", levels="")
@@ -218,4 +221,6 @@ WIRED = {
 	"audit.fraud_mail", "a.dup_face_block", "a.dup_face_flag", "mark.min_out_minutes",
 	# round 11 – phone binding (10 Dec 2026)
 	"mark.phone_binding",
+	# round 12 – SFace strict identity (10 Dec 2026)
+	"a.face_engine", "a.sface_min",
 }
