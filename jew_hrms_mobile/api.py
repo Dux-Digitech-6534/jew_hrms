@@ -8774,7 +8774,16 @@ def get_my_late_early(month=None):
 	)
 	for r in rows:
 		r["pending_with"] = _pending_with_text("JEW Late Early Application", r, employee)
-	return _ok({"applications": rows})
+	# his shift's start / end: the app fills the expected time with it (Late Coming -> start, Early Going -> end)
+	shift = None
+	try:
+		pol = _get_active_policy(employee=employee.name, shift=employee.get("default_shift"))
+		if pol and pol.get("shift_start_time") and pol.get("shift_end_time"):
+			hm = lambda t: str(t or "")[:8].rjust(8, "0")[:5]
+			shift = {"name": pol.get("shift_name") or "", "start": hm(pol.shift_start_time), "end": hm(pol.shift_end_time)}
+	except Exception:
+		shift = None
+	return _ok({"applications": rows, "shift": shift})
 
 
 def _send_late_early_cancelled_email(doc, employee_doc, prior_status, reason, auto_time=None):

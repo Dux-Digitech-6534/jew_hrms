@@ -134,6 +134,11 @@ function hasActiveFrappeUserCookie() {
 function today() {
   return new Date().toISOString().slice(0, 10);
 }
+// Today on the phone's own clock (IST), as YYYY-MM-DD - the default date of every request form.
+function localToday() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
 
 // Current time in India (IST) regardless of device timezone.
 function istNow() {
@@ -488,7 +493,7 @@ export default function App() {
     }
     if (next === "lateEarly") {
       const mine = await call(API.getMyLateEarly);
-      setLateEarlyData({ applications: mine.applications || [] });
+      setLateEarlyData({ applications: mine.applications || [], shift: mine.shift || null });
     }
     if (next === "onDuty") {
       const mine = await call(API.getMyOnDuty);
@@ -1564,7 +1569,7 @@ function AttendanceCalendar({ caps, flash }: any) {
   const todayIso = `${curMonth}-${String(nowIst.getDate()).padStart(2, "0")}`;
   const summary = data?.summary || {};
   const countFor = (key: string) => summary[key] ?? 0;
-  const selLabel = sel ? new Date(`${sel.date}T00:00:00`).toLocaleDateString("en-IN", { weekday: "long", day: "2-digit", month: "short", year: "numeric" }) : "";
+  const selLabel = sel ? new Date(`${sel.date}T00:00:00`).toLocaleDateString("en-IN", { weekday: "long" }) + ", " + fmtDMY(sel.date) : "";
   const kindOf = (s: string) => s === "present" ? "ok" : s === "absent" ? "err" : s === "half_day" || s === "pending" ? "pend" : "info";
   const submitChange = async () => {
     if (!remark.trim()) { flash("Remark required", "Please enter a remark (reason) for the change."); return; }
@@ -1653,7 +1658,7 @@ function History({ data, caps, flash }: any) {
 }
 
 function Leave({ data, caps, flash, reload, me }: any) {
-  const [form, setForm] = useState({ employee: "", leave_type: "", from_date: "", to_date: "", reason: "", half_day: false, half_day_date: "", half_day_type: "First Half", attachment: "" });
+  const [form, setForm] = useState({ employee: "", leave_type: "", from_date: localToday(), to_date: localToday(), reason: "", half_day: false, half_day_date: "", half_day_type: "First Half", attachment: "" });
   const [attachmentName, setAttachmentName] = useState("");
   const [attachmentBusy, setAttachmentBusy] = useState(false);
   const onAttachmentChange = async (e: any) => {
@@ -1725,7 +1730,7 @@ function Leave({ data, caps, flash, reload, me }: any) {
       await reload();
       return response;
     }, { successTitle: "Leave submitted", errorTitle: "Leave failed" });
-    if (result) { setForm({ employee: me?.employee || "", leave_type: "", from_date: "", to_date: "", reason: "", half_day: false, half_day_date: "", half_day_type: "First Half", attachment: "" }); setAttachmentName(""); if ((result as any).whatsapp?.text) setWaShare((result as any).whatsapp); }
+    if (result) { setForm({ employee: me?.employee || "", leave_type: "", from_date: localToday(), to_date: localToday(), reason: "", half_day: false, half_day_date: "", half_day_type: "First Half", attachment: "" }); setAttachmentName(""); if ((result as any).whatsapp?.text) setWaShare((result as any).whatsapp); }
   };
   const cancelLeave = async (name: string) => {
     // reload() runs even on failure (e.g. "this request no longer exists") so a
@@ -1993,7 +1998,18 @@ function TypeToggle({ label, value, onChange, options }: any) {
 }
 
 function LateEarly({ data, flash, reload, caps }: any) {
-  const [form, setForm] = useState({ application_type: "Late Coming", application_date: "", expected_time: "", reason: "" });
+  // the staff's own shift: Late Coming starts from his shift start, Early Going from his shift end (he can still change it)
+  const shiftTime = (type: string) => String((type === "Early Going" ? data?.shift?.end : data?.shift?.start) || "").slice(0, 5);
+  const [form, setForm] = useState({ application_type: "Late Coming", application_date: localToday(), expected_time: shiftTime("Late Coming"), reason: "" });
+  useEffect(() => {
+    // the shift arrives with the screen's data: fill the time if nothing was typed yet
+    if (!form.expected_time && shiftTime(form.application_type)) setForm((f: any) => ({ ...f, expected_time: f.expected_time || shiftTime(f.application_type) }));
+  }, [data?.shift?.start, data?.shift?.end]);
+  const pickType = (v: string) => setForm((f: any) => ({
+    ...f, application_type: v,
+    // follow the type only while the time is still the shift default (a time he typed himself stays)
+    expected_time: !f.expected_time || f.expected_time === shiftTime(f.application_type) ? shiftTime(v) || f.expected_time : f.expected_time,
+  }));
   const [justSubmitted, setJustSubmitted] = useState<any>(null);
   const wa = useRequestWhatsApp("late_early", flash);
   const { runAction, isBusy, isAnyBusy } = useActionRunner(flash);
@@ -2007,7 +2023,7 @@ function LateEarly({ data, flash, reload, caps }: any) {
       return response;
     }, { successTitle: "Application submitted", errorTitle: "Application failed" });
     if (result) {
-      setForm({ application_type: "Late Coming", application_date: "", expected_time: "", reason: "" });
+      setForm({ application_type: "Late Coming", application_date: localToday(), expected_time: shiftTime("Late Coming"), reason: "" });
       setJustSubmitted(submittedForm);
       if ((result as any).whatsapp?.text) wa.setWaShare({ ...(result as any).whatsapp, title: "Request submitted" });
     }
@@ -2056,7 +2072,7 @@ function LateEarly({ data, flash, reload, caps }: any) {
       <div style={{ flex: 1 }}><Chip kind={usedEarlyGoing >= LATE_EARLY_MONTHLY_CAP ? "err" : "pend"} icon="clock">Early Going: {usedEarlyGoing} of {LATE_EARLY_MONTHLY_CAP}</Chip></div>
     </div>
     <div className="card" style={{ marginTop: 12 }}>
-      <TypeToggle label="Type" value={form.application_type} onChange={(v: string) => setForm({ ...form, application_type: v })} options={[
+      <TypeToggle label="Type" value={form.application_type} onChange={pickType} options={[
         { value: "Late Coming", label: "Late Coming", disabled: usedLateComing >= LATE_EARLY_MONTHLY_CAP, description: usedLateComing >= LATE_EARLY_MONTHLY_CAP ? "Limit reached" : "" },
         { value: "Early Going", label: "Early Going", disabled: usedEarlyGoing >= LATE_EARLY_MONTHLY_CAP, description: usedEarlyGoing >= LATE_EARLY_MONTHLY_CAP ? "Limit reached" : "" },
       ]} />
@@ -2095,7 +2111,7 @@ function LateEarly({ data, flash, reload, caps }: any) {
 }
 
 function OnDuty({ data, flash, reload, caps }: any) {
-  const DEFAULT_FORM = { from_date: "", to_date: "", explanation: "", from_time: "", to_time: "", od_mode: "full", half_day_date: "", half_day_type: "First Half" };
+  const DEFAULT_FORM = { from_date: localToday(), to_date: localToday(), explanation: "", from_time: "", to_time: "", od_mode: "full", half_day_date: localToday(), half_day_type: "First Half" };
   const [form, setForm] = useState(DEFAULT_FORM);
   const wa = useRequestWhatsApp("on_duty", flash);
   const { runAction, isBusy, isAnyBusy } = useActionRunner(flash);
@@ -2236,7 +2252,7 @@ function regularizationStatusLabel(issueType: string, status: string): string {
 }
 
 function RegularizationRequest({ data, flash, reload, caps }: any) {
-  const [form, setForm] = useState({ attendance_date: "", issue_type: "Missing Mark Out", reason: "" });
+  const [form, setForm] = useState({ attendance_date: localToday(), issue_type: "Missing Mark Out", reason: "" });
   const [expanded, setExpanded] = useState<string | null>(null);
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const { runAction, isBusy, isAnyBusy } = useActionRunner(flash);
@@ -2255,7 +2271,7 @@ function RegularizationRequest({ data, flash, reload, caps }: any) {
       await reload();
       return response;
     }, { successTitle: "Request submitted", successMessage: "HR has been notified.", errorTitle: "Request failed" });
-    if (result) setForm({ attendance_date: "", issue_type: "Missing Mark Out", reason: "" });
+    if (result) setForm({ attendance_date: localToday(), issue_type: "Missing Mark Out", reason: "" });
   };
   const requests = data.regularizations || [];
   return <>
