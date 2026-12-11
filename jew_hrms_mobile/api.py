@@ -2486,10 +2486,13 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 				# 10 Dec 2026: the failure that locked the live scan (blink signal missed again and again - a video / photo
 				# cannot follow the random signal) is mailed to the Dept Head + HR
 				try:
-					if live_res.get("code") != "liveness_locked" and liveness_active.lockout_message(employee.name, "att"):
-						_fraud_alert(employee, "scan_lockout", "The live scan failed again and again and is now locked for a few minutes (last reason: {0}). "
-						             "A video or photo held to the camera cannot follow the random blink signal.".format(live_res.get("reason") or live_res.get("code")),
-						             details={"Phone (app id)": device_id})
+					# 11 Dec 2026: nobody is LOCKED any more (unlimited retries, site_config jew_hrms_liveness_max_failures = 0) - the mail goes
+					# at the Nth failed scan in a row instead (site_config jew_hrms_liveness_alert_failures, default 6), still once a day
+					_n = liveness_active.failure_count(employee.name, "att")
+					if live_res.get("code") != "liveness_locked" and _n >= max(1, cint(frappe.conf.get("jew_hrms_liveness_alert_failures") or 6)):
+						_fraud_alert(employee, "scan_lockout", "The live scan failed {0} times in a row (last reason: {1}). The employee was NOT blocked and can keep trying. "
+						             "A video or photo held to the camera cannot follow the random blink signal.".format(_n, live_res.get("reason") or live_res.get("code")),
+						             refused=False, details={"Phone (app id)": device_id})
 				except Exception:
 					pass
 				return _fail(live_res.get("message"), live_res.get("code", "liveness_failed"))

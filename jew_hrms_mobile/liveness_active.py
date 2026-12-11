@@ -247,6 +247,15 @@ def _clear_failures(employee, scope="att"):
 		pass
 
 
+def failure_count(employee, scope="att"):
+	"""Failed live scans in a row (each failure keeps the counter for jew_hrms_liveness_lockout_seconds). 11 Dec 2026: the lock-out
+	is off (site_config jew_hrms_liveness_max_failures = 0, unlimited retries) - this count only drives the Dept Head / HR alert."""
+	try:
+		return int(frappe.cache.get_value(_fail_key(employee, scope)) or 0)
+	except Exception:
+		return 0
+
+
 # ---------------------------------------------------------------- challenge
 def new_challenge(employee, scope="att"):
 	count = max(1, min(3, _num("jew_hrms_liveness_steps", 2, int)))
