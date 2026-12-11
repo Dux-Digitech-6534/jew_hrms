@@ -694,6 +694,22 @@ LOGIN_LOCK_EXEMPT_ROLES = {"JEW HRMS Admin", "JEW HRMS HR", "JEW HRMS Owner", "S
 APP_RELOAD_MSG = "Please close the app fully, open it again and try again."
 
 
+def _device_main_user(dev, employee, days=30):
+	"""The OTHER employee who punched most from this app id in the last `days` days, when that is more than this employee did
+	(the phone is mainly someone else's), else None. A phone borrowed once by a colleague still counts as its owner's."""
+	try:
+		rows = frappe.db.sql("""select employee, max(employee_name) employee_name, count(*) n from `tabJEW Punch Audit`
+			where device_id = %s and punch_time >= %s group by employee order by n desc""", (dev, add_days(today(), -days)), as_dict=True)
+		if not rows:
+			return None
+		mine = next((r.n for r in rows if r.employee == employee), 0)
+		top = rows[0]
+		return top if top.employee != employee and top.n > mine else None
+	except Exception:
+		frappe.log_error(title="JEW HRMS device main user check failed", message=traceback.format_exc())
+		return None
+
+
 def _login_phone_block(user, device_id):
 	"""(message, code) when this user may not use the app on this phone / browser, else None."""
 	try:
@@ -714,7 +730,25 @@ def _login_phone_block(user, device_id):
 			_fraud_alert(frappe.get_doc("Employee", emp.name), "shared_phone", "Tried to LOG IN to the app on the registered phone of {0} ({1}). The login was refused.".format(
 				other.employee_name, other.name), details={"Phone (app id)": dev})
 			return PHONE_OF_OTHER_MSG, "phone_of_other_employee"
-		if emp.jew_phone_id and emp.jew_phone_id != dev and not (set(frappe.get_roles(user)) & LOGIN_LOCK_EXEMPT_ROLES or _is_any_dept_head(user)):
+		exempt = bool(set(frappe.get_roles(user)) & LOGIN_LOCK_EXEMPT_ROLES or _is_any_dept_head(user))
+		if not emp.jew_phone_id and not exempt and cint(_hr_rule("mark.phone_binding", 1, emp.name)):
+			# 11 Dec 2026: no registered phone yet (new staff, or after the one-time reset) - the phone of this FIRST login / app open
+			# becomes the registered phone, unless it is mainly another employee's phone (most punches from it in 30 days).
+			# From then on a different phone needs the Dept Head / HR approval for login AND punches.
+			main = _device_main_user(dev, emp.name)
+			if main:
+				_fraud_alert(frappe.get_doc("Employee", emp.name), "shared_phone", "Tried to LOG IN to the app on the phone that {0} ({1}) uses for attendance. The login was refused.".format(
+					main.employee_name, main.employee), details={"Phone (app id)": dev})
+				return PHONE_OF_OTHER_MSG, "phone_of_other_employee"
+			try:
+				ua = frappe.get_request_header("User-Agent") or ""
+			except Exception:
+				ua = ""
+			frappe.db.set_value("Employee", emp.name, {"jew_phone_id": dev, "jew_phone_info": _phone_label(ua), "jew_phone_bound_on": now_datetime(),
+			                                           "jew_phone_request_id": None, "jew_phone_request_info": None, "jew_phone_request_on": None}, update_modified=False)
+			frappe.db.commit()
+			return None
+		if emp.jew_phone_id and emp.jew_phone_id != dev and not exempt:
 			try:
 				ua = frappe.get_request_header("User-Agent") or ""
 			except Exception:
