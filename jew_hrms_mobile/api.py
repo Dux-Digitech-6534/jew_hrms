@@ -2384,6 +2384,19 @@ def check_my_geofence(latitude=None, longitude=None, accuracy=None):
 
 
 @frappe.whitelist()
+def my_last_punch_place():
+	"""12 Dec 2026 - attendance card once the day is done: today's last punch - site, range, distance (READ-ONLY, from Punch audit)."""
+	employee = _get_current_employee()
+	r = frappe.db.get_value("JEW Punch Audit", {"employee": employee.name, "punch_time": [">=", today()]},
+	                        ["log_type", "punch_time", "location_name", "distance_m", "radius_m"], as_dict=True, order_by="punch_time desc")
+	if not r:
+		return _ok({"found": False})
+	dist, rad = flt(r.distance_m), flt(r.radius_m)
+	return _ok({"found": True, "log_type": r.log_type, "time": get_datetime(r.punch_time).strftime("%H:%M"),
+	            "site": (r.location_name or "").strip(), "radius": rad, "distance": dist, "inside": bool(rad) and dist <= rad})
+
+
+@frappe.whitelist()
 def liveness_start(type=None, employee=None):
 	"""Called by the attendance screen before it films the live-scan burst. On a site that does not use
 	active liveness it answers {"enabled": False} and the app takes its normal single-selfie path. On a site

@@ -211,6 +211,9 @@ export const DICT_6: Array<[string, string, string]> = [
   ["This phone is registered to another employee. Log in only with your own ID on your own phone.", "यह फ़ोन किसी दूसरे कर्मचारी के नाम रजिस्टर्ड है। सिर्फ़ अपनी ID से अपने फ़ोन पर लॉगिन करें।", "Ye phone kisi dusre employee ke naam registered hai. Sirf apni ID se apne phone par login karein."],
   // attendance screen card: Geofence / Range / You (12 Dec 2026) - the three labels stay English on purpose
   ["Inside", "अंदर", "Andar"],
+  ["Outside", "बाहर", "Bahar"],
+  ["Not assigned", "असाइन नहीं", "Assign nahi"],
+  ["Not required", "ज़रूरी नहीं", "Zaroori nahi"],
   ["Getting your location…", "आपकी लोकेशन ली जा रही है…", "Aapki location li ja rahi hai…"],
   ["Location is off: please turn it on", "लोकेशन बंद है: कृपया चालू करें", "Location band hai: please ON karein"],
   // guided live scan only for attendance (10 Dec 2026)

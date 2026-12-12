@@ -6,6 +6,7 @@ export const API = {
   getDashboard: "jew_hrms_mobile.api.get_dashboard",
   getTodayAttendanceStatus: "jew_hrms_mobile.api.get_today_attendance_status",
   checkMyGeofence: "jew_hrms_mobile.api.check_my_geofence",
+  myLastPunchPlace: "jew_hrms_mobile.api.my_last_punch_place",
   markAttendance: "jew_hrms_mobile.api.mark_attendance",
   livenessStart: "jew_hrms_mobile.api.liveness_start",
   getAttendanceHistory: "jew_hrms_mobile.api.get_attendance_history",

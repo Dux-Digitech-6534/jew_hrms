@@ -1446,7 +1446,18 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
 
   // 12 Dec 2026: "Geofence / Range / You" card instead of the old "Geofence OK" chip (which only meant "a site is assigned").
   // Read-only: the phone's GPS point is checked with the same server rule as the punch; the punch itself is unchanged.
-  const geoActive = Boolean(locationReady && !status?.location_optional && !completed && (status?.can_mark_in || status?.can_mark_out));
+  // Shown ALWAYS (user's wish): live GPS while the day is open ("live"), today's last punch once it is done ("done"),
+  // plain "Not assigned" / "Not required" otherwise.
+  const geoMode: "none" | "optional" | "done" | "live" = status?.location_optional ? "optional" : !locationReady ? "none"
+    : (completed || status?.status === "regularized") ? "done" : "live";
+  const geoActive = geoMode === "live";
+  const [lastPlace, setLastPlace] = useState<any>(null);
+  useEffect(() => {
+    if (geoMode !== "done") return;
+    let stop = false;
+    call<any>(API.myLastPunchPlace).then((r) => { if (!stop) setLastPlace(r?.found ? r : { found: false }); }).catch(() => undefined);
+    return () => { stop = true; };
+  }, [geoMode, status?.out_time]);
   const [geoInfo, setGeoInfo] = useState<{ state: "loading" | "off" | "ok"; site?: string; radius?: number; distance?: number; inside?: boolean }>({ state: "loading" });
   useEffect(() => {
     if (verifyType || !geoActive || !navigator.geolocation) return;
@@ -1520,19 +1531,26 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
         <button className={`btn ${nextType === "IN" ? "ok" : ""}`} type="button" disabled={!canUseAction} onClick={() => openVerify(nextType)}><Ic name="check" /> Verify &amp; mark {nextType === "IN" ? "in" : "out"}</button>
       </div>}
       {completed && <div style={{ marginTop: 14 }}><Chip kind="ok" icon="check">Attendance completed</Chip></div>}
-      {geoActive && (
-        <div style={{ margin: "12px auto 0", maxWidth: 340, textAlign: "left", fontSize: 13, lineHeight: 1.75, padding: "10px 14px", borderRadius: 12, background: "var(--surface)", border: "1px solid var(--hair)" }}>
-          <div><span style={{ color: "var(--muted)" }}>Geofence:</span> <b>{geoInfo.state === "ok" && geoInfo.site ? geoInfo.site : "—"}</b></div>
-          <div><span style={{ color: "var(--muted)" }}>Range:</span> <b>{geoInfo.state === "ok" && geoInfo.radius ? `${Math.round(geoInfo.radius)} m` : "—"}</b></div>
-          <div><span style={{ color: "var(--muted)" }}>You:</span>{" "}
-            {geoInfo.state === "loading" ? <b>Getting your location…</b>
-              : geoInfo.state === "off" ? <b style={{ color: "var(--err)" }}>Location is off: please turn it on</b>
-              : <><b>{`${Math.round(geoInfo.distance || 0)} m from site`}</b> · <b style={{ color: geoInfo.inside ? "var(--ok)" : "var(--err)" }}>{geoInfo.inside ? "Inside" : `Outside, move ${Math.max(1, Math.ceil((geoInfo.distance || 0) - (geoInfo.radius || 0)))} m closer`}</b></>}
-          </div>
+      <div style={{ margin: "12px auto 0", maxWidth: 340, textAlign: "left", fontSize: 13, lineHeight: 1.75, padding: "10px 14px", borderRadius: 12, background: "var(--surface)", border: "1px solid var(--hair)" }}>
+        <div><span style={{ color: "var(--muted)" }}>Geofence:</span>{" "}
+          <b>{geoMode === "optional" ? "Not required" : geoMode === "none" ? "Not assigned"
+            : geoMode === "done" ? (lastPlace?.site || "—") : (geoInfo.state === "ok" && geoInfo.site ? geoInfo.site : "—")}</b>
         </div>
-      )}
+        <div><span style={{ color: "var(--muted)" }}>Range:</span>{" "}
+          <b>{geoMode === "done" ? (lastPlace?.radius ? `${Math.round(lastPlace.radius)} m` : "—")
+            : geoMode === "live" && geoInfo.state === "ok" && geoInfo.radius ? `${Math.round(geoInfo.radius)} m` : "—"}</b>
+        </div>
+        <div><span style={{ color: "var(--muted)" }}>You:</span>{" "}
+          {geoMode === "optional" || geoMode === "none" ? <b>—</b>
+            : geoMode === "done" ? (lastPlace?.found
+              ? <><b>{`${Math.round(lastPlace.distance || 0)} m from site`}</b> · <b style={{ color: lastPlace.inside ? "var(--ok)" : "var(--err)" }}>{lastPlace.inside ? "Inside" : "Outside"}</b> <span style={{ color: "var(--muted)" }}>{`(${lastPlace.log_type} ${lastPlace.time})`}</span></>
+              : <b>—</b>)
+            : geoInfo.state === "loading" ? <b>Getting your location…</b>
+            : geoInfo.state === "off" ? <b style={{ color: "var(--err)" }}>Location is off: please turn it on</b>
+            : <><b>{`${Math.round(geoInfo.distance || 0)} m from site`}</b> · <b style={{ color: geoInfo.inside ? "var(--ok)" : "var(--err)" }}>{geoInfo.inside ? "Inside" : `Outside, move ${Math.max(1, Math.ceil((geoInfo.distance || 0) - (geoInfo.radius || 0)))} m closer`}</b></>}
+        </div>
+      </div>
       <div style={{ marginTop: 12, display: "flex", gap: 9, justifyContent: "center", flexWrap: "wrap" }}>
-        {(status?.location_optional || !locationReady) && <Chip kind={locationReady ? "ok" : "pend"} icon="pin">{status?.location_optional ? "Location not required" : "No location"}</Chip>}
         <Chip kind={faceReady ? "info" : "pend"} icon="camera">{faceReady ? "Face ready" : "Face pending"}</Chip>
       </div>
     </div>
