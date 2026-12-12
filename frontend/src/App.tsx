@@ -1444,6 +1444,35 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
   const shiftDone = status?.status === "shift_done";   // shift duty: a shift is finished, the next one can be marked in
   const shownDone = completed || shiftDone;
 
+  // 12 Dec 2026: "Geofence / Range / You" card instead of the old "Geofence OK" chip (which only meant "a site is assigned").
+  // Read-only: the phone's GPS point is checked with the same server rule as the punch; the punch itself is unchanged.
+  const geoActive = Boolean(locationReady && !status?.location_optional && !completed && (status?.can_mark_in || status?.can_mark_out));
+  const [geoInfo, setGeoInfo] = useState<{ state: "loading" | "off" | "ok"; site?: string; radius?: number; distance?: number; inside?: boolean }>({ state: "loading" });
+  useEffect(() => {
+    if (verifyType || !geoActive || !navigator.geolocation) return;
+    let stop = false;
+    const run = async () => {
+      let c: GeolocationCoordinates;
+      try {
+        const pre = prewarmRef.current;
+        const fresh = pre && Date.now() - pre.at < 20000 ? pre.p : null;
+        const p = fresh || getCurrentLocation();
+        if (!fresh) { p.catch(() => undefined); prewarmRef.current = { p, at: Date.now() }; }
+        c = await p;
+      } catch {
+        if (!stop) setGeoInfo({ state: "off" });
+        return;
+      }
+      try {
+        const r = await call<any>(API.checkMyGeofence, { latitude: c.latitude, longitude: c.longitude, accuracy: c.accuracy });
+        if (!stop && r && !r.optional) setGeoInfo({ state: "ok", site: r.site, radius: Number(r.radius) || 0, distance: Number(r.distance) || 0, inside: Boolean(r.inside) });
+      } catch { /* card keeps its last value; the punch still checks on the server */ }
+    };
+    void run();
+    const t = window.setInterval(() => { if (document.visibilityState === "visible") void run(); }, 20000);
+    return () => { stop = true; window.clearInterval(t); };
+  }, [verifyType, geoActive]);
+
   if (verifyType) {
     return (
       <div style={{ textAlign: "center" }}>
@@ -1491,8 +1520,19 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
         <button className={`btn ${nextType === "IN" ? "ok" : ""}`} type="button" disabled={!canUseAction} onClick={() => openVerify(nextType)}><Ic name="check" /> Verify &amp; mark {nextType === "IN" ? "in" : "out"}</button>
       </div>}
       {completed && <div style={{ marginTop: 14 }}><Chip kind="ok" icon="check">Attendance completed</Chip></div>}
+      {geoActive && (
+        <div style={{ margin: "12px auto 0", maxWidth: 340, textAlign: "left", fontSize: 13, lineHeight: 1.75, padding: "10px 14px", borderRadius: 12, background: "var(--surface)", border: "1px solid var(--hair)" }}>
+          <div><span style={{ color: "var(--muted)" }}>Geofence:</span> <b>{geoInfo.state === "ok" && geoInfo.site ? geoInfo.site : "—"}</b></div>
+          <div><span style={{ color: "var(--muted)" }}>Range:</span> <b>{geoInfo.state === "ok" && geoInfo.radius ? `${Math.round(geoInfo.radius)} m` : "—"}</b></div>
+          <div><span style={{ color: "var(--muted)" }}>You:</span>{" "}
+            {geoInfo.state === "loading" ? <b>Getting your location…</b>
+              : geoInfo.state === "off" ? <b style={{ color: "var(--err)" }}>Location is off: please turn it on</b>
+              : <><b>{`${Math.round(geoInfo.distance || 0)} m from site`}</b> · <b style={{ color: geoInfo.inside ? "var(--ok)" : "var(--err)" }}>{geoInfo.inside ? "Inside" : `Outside, move ${Math.max(1, Math.ceil((geoInfo.distance || 0) - (geoInfo.radius || 0)))} m closer`}</b></>}
+          </div>
+        </div>
+      )}
       <div style={{ marginTop: 12, display: "flex", gap: 9, justifyContent: "center", flexWrap: "wrap" }}>
-        <Chip kind={locationReady ? "ok" : "pend"} icon="pin">{status?.location_optional ? "Location not required" : locationReady ? "Geofence OK" : "No location"}</Chip>
+        {(status?.location_optional || !locationReady) && <Chip kind={locationReady ? "ok" : "pend"} icon="pin">{status?.location_optional ? "Location not required" : "No location"}</Chip>}
         <Chip kind={faceReady ? "info" : "pend"} icon="camera">{faceReady ? "Face ready" : "Face pending"}</Chip>
       </div>
     </div>

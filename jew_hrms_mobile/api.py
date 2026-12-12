@@ -2366,6 +2366,24 @@ def get_today_attendance_status():
 
 
 @frappe.whitelist()
+def check_my_geofence(latitude=None, longitude=None, accuracy=None):
+	"""12 Dec 2026 - attendance screen card (Geofence / Range / You): READ-ONLY. Runs the same geofence rule as the punch
+	(_geofence_result) on the phone's current GPS point and returns the site the phone is inside (else the nearest one), its
+	range and the distance. Changes nothing; the punch is still checked on the server as before."""
+	employee = _get_current_employee()
+	if _location_optional(employee.name):
+		return _ok({"optional": True})
+	try:
+		lat, lng = float(latitude), float(longitude)
+	except Exception:
+		return _fail("Location is required.", "validation_error")
+	geo = _geofence_result(employee.name, lat, lng)
+	near = geo.get("nearest_location") or {}
+	return _ok({"optional": False, "assigned": geo.get("code") != "location_not_assigned", "inside": bool(geo.get("allowed")),
+	            "site": (near.get("location_name") or "").strip(), "radius": near.get("radius_meter"), "distance": near.get("distance_meter")})
+
+
+@frappe.whitelist()
 def liveness_start(type=None, employee=None):
 	"""Called by the attendance screen before it films the live-scan burst. On a site that does not use
 	active liveness it answers {"enabled": False} and the app takes its normal single-selfie path. On a site

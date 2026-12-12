@@ -57,6 +57,9 @@ const dd = (w: string, l: 0 | 1) => (l === 0 ? DAYD_HI[w] || w : w);
 const who = (w: string, l: 0 | 1) => (WHO[w] ? WHO[w][l] : w);
 
 const PATTERNS: Pat[] = [
+  // 12 Dec 2026: attendance screen card (Geofence / Range / You)
+  { re: /^(\d+) m from site$/, hi: (m) => `साइट से ${m[1]} मीटर`, hing: (m) => `site se ${m[1]} m` },
+  { re: /^Outside, move (\d+) m closer$/, hi: (m) => `बाहर — ${m[1]} मीटर और पास आएँ`, hing: (m) => `Bahar — ${m[1]} m aur paas aayein` },
   { re: /^Your phone date \/ time is wrong by (\d+) minutes\. .*$/, hi: (m) => `आपके फ़ोन की तारीख / समय ${m[1]} मिनट गलत है। फ़ोन की Settings में 'Automatic date & time' चालू करें, फिर हाज़िरी लगाएँ।`, hing: (m) => `Aapke phone ki date / time ${m[1]} min galat hai. Phone Settings me 'Automatic date & time' ON karein, phir attendance lagayein.` },
   { re: /^Fake \/ mock GPS location found \((.+)\)\. .*$/, hi: (m) => `नकली (मॉक) GPS लोकेशन मिली (${m[1]})। कोई भी फ़ेक-लोकेशन ऐप बंद करें, फ़ोन के Developer options में 'Mock location app' हटाएँ, लोकेशन चालू रखें, फिर हाज़िरी लगाएँ।`, hing: (m) => `Fake (mock) GPS location mili (${m[1]}). Koi bhi fake-location app band karein, phone ke Developer options me 'Mock location app' hatayein, Location ON rakhein, phir attendance lagayein.` },
   { re: /^This phone is already used for attendance by (.+)\. One phone can mark attendance for only one employee\. .*$/, hi: (m) => `यह फ़ोन पहले से ${m[1]} की हाज़िरी के लिए इस्तेमाल हो रहा है। एक फ़ोन से सिर्फ़ एक कर्मचारी की हाज़िरी लग सकती है। अपना फ़ोन इस्तेमाल करें या HR से संपर्क करें।`, hing: (m) => `Ye phone pehle se ${m[1]} ki attendance ke liye use ho raha hai. Ek phone se sirf ek employee ki attendance lag sakti hai. Apna phone use karein ya HR se contact karein.` },

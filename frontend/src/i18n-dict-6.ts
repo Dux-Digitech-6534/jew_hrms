@@ -209,6 +209,10 @@ export const DICT_6: Array<[string, string, string]> = [
   ["Login blocked", "लॉगिन रोका गया", "Login block hua"],
   ["This ID can be used only on its registered phone. A request to use this phone has been sent to your Dept Head and HR - you can log in here after approval, or use your registered phone.", "यह ID सिर्फ़ अपने रजिस्टर्ड फ़ोन पर चल सकती है। इस फ़ोन के लिए अनुरोध आपके डिपार्टमेंट हेड और HR को भेज दिया गया है - मंज़ूरी के बाद यहाँ लॉगिन कर सकेंगे, या अपना रजिस्टर्ड फ़ोन इस्तेमाल करें।", "Ye ID sirf apne registered phone par chal sakti hai. Is phone ki request aapke Dept Head aur HR ko bhej di gayi hai - approval ke baad yahan login kar sakenge, ya apna registered phone use karein."],
   ["This phone is registered to another employee. Log in only with your own ID on your own phone.", "यह फ़ोन किसी दूसरे कर्मचारी के नाम रजिस्टर्ड है। सिर्फ़ अपनी ID से अपने फ़ोन पर लॉगिन करें।", "Ye phone kisi dusre employee ke naam registered hai. Sirf apni ID se apne phone par login karein."],
+  // attendance screen card: Geofence / Range / You (12 Dec 2026) - the three labels stay English on purpose
+  ["Inside", "अंदर", "Andar"],
+  ["Getting your location…", "आपकी लोकेशन ली जा रही है…", "Aapki location li ja rahi hai…"],
+  ["Location is off: please turn it on", "लोकेशन बंद है: कृपया चालू करें", "Location band hai: please ON karein"],
   // guided live scan only for attendance (10 Dec 2026)
   ["The face check is still loading. Check your internet and tap again.", "फ़ेस चेक अभी लोड हो रहा है। इंटरनेट जाँचें और फिर से टैप करें।", "Face check abhi load ho raha hai. Internet check karein aur dobara tap karein."],
   ["Loading face check…", "फ़ेस चेक लोड हो रहा है…", "Face check load ho raha hai…"],
