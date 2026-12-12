@@ -2558,7 +2558,9 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 		if face_result.get("code") in ("success", "face_not_matched") and str(_hr_rule("a.face_engine", "SFace strict", employee.name) or "SFace strict") == "SFace strict":
 			try:
 				from jew_hrms_mobile import sface_service
-				_sf = sface_service.identify(employee.name, image_payload, flt(_hr_rule("a.sface_min", sface_service.SFACE_MIN)) or sface_service.SFACE_MIN)
+				_sf = sface_service.identify(employee.name, image_payload, flt(_hr_rule("a.sface_min", sface_service.SFACE_MIN)) or sface_service.SFACE_MIN,
+				                             flt(_hr_rule("a.sface_other_min", sface_service.SFACE_OTHER_MIN)) or sface_service.SFACE_OTHER_MIN,
+				                             flt(_hr_rule("a.sface_other_margin", sface_service.SFACE_OTHER_MARGIN)) or sface_service.SFACE_OTHER_MARGIN)
 			except Exception:
 				_sf = None
 				frappe.log_error(frappe.get_traceback(), "JEW HRMS SFace identity failed")

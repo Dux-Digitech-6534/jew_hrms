@@ -146,13 +146,20 @@ def registered_matrix():
 	return ids, _matrix["m"]
 
 
-def identify(employee, image, min_sim=SFACE_MIN):
+# 12 Dec 2026: "someone else's face" only with a CLEAR lead. A dark late-night scan matched its own employee 0.41 and a
+# colleague 160 km away 0.47 and was refused + mailed. Real proxy tries seen so far: other 0.59-0.83, own 0.02-0.31.
+# Rules Center a.sface_other_min / a.sface_other_margin.
+SFACE_OTHER_MIN = 0.50
+SFACE_OTHER_MARGIN = 0.10
+
+
+def identify(employee, image, min_sim=SFACE_MIN, other_min=SFACE_OTHER_MIN, margin=SFACE_OTHER_MARGIN):
 	"""Strict identity of the punch face. None = SFace cannot decide (no models / no registered SFace feature for this
 	employee / no face found) -> the caller keeps the dlib result. Otherwise a dict:
 	  own        similarity with this employee's registered face
 	  other      the most similar OTHER employee and his similarity (other_sim)
-	  ok         own >= min_sim and nobody else is as similar (the login employee is the best match)
-	  reason     "ok" / "not_matched" / "other_employee"."""
+	  ok         own >= min_sim and nobody else is CLEARLY more similar
+	  reason     "ok" / "not_matched" / "other_employee" (other_sim >= other_min AND other_sim - own >= margin)."""
 	ids, m = registered_matrix()
 	if m is None or employee not in ids:
 		return None
@@ -169,7 +176,7 @@ def identify(employee, image, min_sim=SFACE_MIN):
 	for i in range(len(ids)):
 		if ids[i] != employee and float(same[:, i].max()) < SFACE_DUP and float(sims[i]) > other_sim:
 			other, other_sim = ids[i], float(sims[i])
-	if other is not None and other_sim >= own and other_sim >= min_sim:
+	if other is not None and other_sim >= max(min_sim, other_min) and other_sim - own >= margin:
 		reason = "other_employee"
 	elif own < min_sim:
 		reason = "not_matched"
