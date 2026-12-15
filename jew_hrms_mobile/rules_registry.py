@@ -55,6 +55,7 @@ r("mark.auto_absent", "mark", "Nightly reconcile and auto Absent", "Auto Absent"
 r("mark.holiday_src", "mark", "Nightly reconcile and auto Absent", "Holiday list for auto Absent", "Which list decides whether the day was a holiday", "select", "Company default", source="api.py:1157", options=["Company default", "Employee holiday list", "Site Sunday list"], decision="Site staff may be marked Absent wrongly")
 r("mark.radius", "mark", "Location", "Default geofence radius (m)", "Used when the location / assignment has no radius", "int", 100, source="attendance_fields.py:105")
 r("mark.location_optional", "mark", "Location", "Location not required", "Punch allowed without being inside an attendance location (14 employees today, Employee checkbox)", "check", 0, source="Employee.jew_location_optional")
+r("mark.hod_max_radius", "mark", "Location", "Largest radius a Dept Head can set (m)", "Locations screen: a Department Head can change his staff's radius (or assign a location) only up to this. HR / Admin have no limit. Lowest allowed radius is 20 m", "int", 100, source="api.py set_employee_location_radius / assign_employee_location", levels="C")
 r("mark.manual_window", "mark", "Manual changes and regularization", "Manual change window", "Which months can be changed", "select", "Current + previous month", source="api.py:2258-2389", options=["Current month only", "Current + previous month", "Until salary slip"])
 r("mark.always_present", "mark", "Manual changes and regularization", "Regularization = always Present", "Half Day / late / early decisions also become Present", "check", 1, legacy="conf:jew_regularization_always_present", source="site_config jew_regularization_always_present")
 r("mark.server_time", "mark", "Punch time and GPS", "Punch time = server time", "On = the punch is saved with the server's clock; the phone's clock is kept only in Punch audit", "check", 1, source="api.py mark_attendance", levels="")
@@ -234,4 +235,6 @@ WIRED = {
 	"a.require_guided_scan",
 	# round 16 - On Duty on a half-day leave day, other half (15 Dec 2026)
 	"appr.od_half_leave",
+	# round 17 – Dept Head radius limit on the Locations screen (15 Dec 2026)
+	"mark.hod_max_radius",
 }

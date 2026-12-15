@@ -29,6 +29,7 @@ export const API = {
   deleteLocation: "jew_hrms_mobile.api.delete_location",
   assignEmployeeLocation: "jew_hrms_mobile.api.assign_employee_location",
   removeEmployeeLocation: "jew_hrms_mobile.api.remove_employee_location",
+  setEmployeeLocationRadius: "jew_hrms_mobile.api.set_employee_location_radius",
   getEmployeeLocations: "jew_hrms_mobile.api.get_employee_locations",
   getLeaveDashboard: "jew_hrms_mobile.api.get_leave_dashboard",
   getLeaveTypes: "jew_hrms_mobile.api.get_leave_types",

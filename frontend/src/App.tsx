@@ -5,6 +5,7 @@ import "leaflet/dist/leaflet.css";
 import { API, call, cleanErrorMessage, logout, uploadFile } from "./api";
 import { IconSprite, Ic, BrandMark } from "./icons";
 import { LangPicker } from "./LangPicker";
+import { getLang, translateText } from "./i18n";
 
 type Caps = {
   can_mark_attendance: boolean;
@@ -2894,10 +2895,42 @@ function LocationAdmin({ data, flash, reload, caps }: any) {
   const staffShown = staff.filter((s: any) => (!staffNoLoc || !(s.locations || []).length)
     && (!sq || [s.employee_name, s.employee, s.designation, s.project, s.department, ...(s.locations || []).map((l: any) => l.location_name)].join(" ").toLowerCase().includes(sq)));
   const staffCap = sq ? 300 : 60;
-  const removeAssignment = async (assignment: string, label?: string, who?: string) => {
-    if (!window.confirm(`Remove location "${label || "this location"}"${who ? ` from ${who}` : ""}? They will not be able to punch at this location any more.`)) return;
+  // confirm boxes are not DOM text, so translate them here (15 Dec 2026)
+  const trC = (msg: string) => translateText(getLang(), msg) ?? msg;
+  const removeAssignment = async (assignment: string, label?: string, who?: string, only?: boolean) => {
+    const ask = trC(`Remove location "${label || "this location"}"${who ? ` from ${who}` : ""}? They will not be able to punch at this location any more.`)
+      + (only ? "\n\n" + trC("This is their only location. They cannot mark attendance at all until a new location is assigned.") : "");
+    if (!window.confirm(ask)) return;
     await runAction(`remove-assignment-${assignment}`, async () => { await call(API.removeEmployeeLocation, { assignment }); if (employee) { const res = await call(API.getEmployeeLocations, { employee }); setEmployeeLocations(res.locations || []); } await reload(); }, { successTitle: "Assignment removed", successMessage: "Employee location assignment removed.", errorTitle: "Remove failed" });
   };
+  // 15 Dec 2026: change the radius of one assigned location (Dept Head: up to the Rules Center limit, default 100 m)
+  const [radiusEdit, setRadiusEdit] = useState<{ assignment: string; value: string } | null>(null);
+  const saveRadius = async () => {
+    if (!radiusEdit) return;
+    const radius = Number(radiusEdit.value);
+    if (!radiusEdit.value.trim() || !Number.isFinite(radius) || radius < 20) { flash("Check radius", "Radius must be at least 20 m."); return; }
+    const assignment = radiusEdit.assignment;
+    await runAction(`radius-${assignment}`, async () => {
+      await call(API.setEmployeeLocationRadius, { assignment, radius_meter: Math.round(radius) });
+      setRadiusEdit(null);
+      if (employee) { const res = await call(API.getEmployeeLocations, { employee }); setEmployeeLocations(res.locations || []); }
+      await reload();
+    }, { successTitle: "Radius changed", successMessage: "The new radius works from the next Mark In / Mark Out.", errorTitle: "Radius not changed" });
+  };
+  const assignmentButtons = (assignment: string, radius: number, label: string, who: string | undefined, only: boolean) => radiusEdit?.assignment === assignment ? null : <>
+    <button className="btn ghost sm" style={{ width: "auto", padding: "0 12px" }} type="button" disabled={isAnyBusy} onClick={() => setRadiusEdit({ assignment, value: String(radius || 100) })}>Radius</button>
+    <button className="btn danger sm" style={{ width: "auto", padding: "0 12px" }} type="button" disabled={isAnyBusy} onClick={() => removeAssignment(assignment, label, who, only)}>{isBusy(`remove-assignment-${assignment}`) ? "…" : "Remove"}</button>
+  </>;
+  const radiusEditor = (assignment: string, indent: number) => radiusEdit?.assignment !== assignment ? null : (
+    <div style={{ padding: `8px 0 6px ${indent}px` }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <div className="inp" style={{ flex: 1, margin: 0, minWidth: 0 }}><Ic name="pin" /><input style={{ width: "100%", minWidth: 0 }} type="number" inputMode="numeric" min={20} autoFocus value={radiusEdit.value} onChange={(e) => setRadiusEdit({ assignment, value: e.target.value })} placeholder="Radius (m)" aria-label="Radius (m)" /></div>
+        <button className="btn sm" style={{ width: "auto", padding: "0 14px" }} type="button" disabled={isAnyBusy} onClick={saveRadius}>{isBusy(`radius-${assignment}`) ? "…" : "Save"}</button>
+        <button className="btn ghost sm" style={{ width: "auto", padding: "0 12px" }} type="button" disabled={isAnyBusy} onClick={() => setRadiusEdit(null)}>Cancel</button>
+      </div>
+      <div style={{ fontSize: 12, color: "var(--faint)", marginTop: 5 }}>New radius in metres. Smaller = staff must stand closer to the site.</div>
+    </div>
+  );
   return <>
     {caps?.can_manage_masters && <div className="card" style={{ padding: 0, overflow: "hidden" }}>
       <div className="map-box"><MapContainer center={mapCenter} zoom={13} scrollWheelZoom={false}><MapRecenter center={mapCenter} /><TileLayer attribution="OpenStreetMap" url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png" /><PickLocation onPick={(lat, lng) => { setForm({ ...form, latitude: lat, longitude: lng }); setMapCenter([lat, lng]); }} /><Marker position={[form.latitude, form.longitude]} /><Circle center={[form.latitude, form.longitude]} radius={form.default_radius_meter} /></MapContainer></div>
@@ -2926,8 +2959,11 @@ function LocationAdmin({ data, flash, reload, caps }: any) {
     <div className="sec-lab">Employee assignments</div>
     <div className="list card" style={{ padding: "4px 15px" }}>
       {employee ? (employeeLocations.length ? employeeLocations.map((item: any) => (
-        <div className="row" key={item.assignment || item.name}><div className="prow" style={{ border: 0, padding: 0, flex: 1 }}><div className="pi"><Ic name="pin" /></div><div className="pt"><strong>{item.location_name || item.name}</strong><span>{item.radius_meter} m radius</span></div></div><button className="btn danger sm" style={{ width: "auto", padding: "0 12px" }} type="button" disabled={isAnyBusy} onClick={() => removeAssignment(item.assignment, item.location_name || item.name, (employeeOptions.find((o: any) => o.value === employee) || {}).label)}>{isBusy(`remove-assignment-${item.assignment}`) ? "…" : "Remove"}</button></div>
-      )) : <div className="empty"><h3>No assignments</h3><p>No active assignments for selected employee.</p></div>) : <div className="empty"><h3>Select employee</h3><p>Select an employee to view assignments.</p></div>}
+        <div key={item.assignment || item.name}>
+          <div className="row" style={{ gap: 6 }}><div className="prow" style={{ border: 0, padding: 0, flex: 1 }}><div className="pi"><Ic name="pin" /></div><div className="pt"><strong>{item.location_name || item.name}</strong><span>{item.radius_meter} m radius</span></div></div>{assignmentButtons(item.assignment, Number(item.radius_meter), item.location_name || item.name, (employeeOptions.find((o: any) => o.value === employee) || {}).label, employeeLocations.length === 1)}</div>
+          {radiusEditor(item.assignment, 0)}
+        </div>
+      )) :<div className="empty"><h3>No assignments</h3><p>No active assignments for selected employee.</p></div>) : <div className="empty"><h3>Select employee</h3><p>Select an employee to view assignments.</p></div>}
     </div>
     {data.staffLocations && <>
       <div className="sec-lab">Staff locations <span className="num" style={{ color: "var(--faint)" }}>{staff.filter((s: any) => (s.locations || []).length).length}/{staff.length} assigned</span></div>
@@ -2941,11 +2977,14 @@ function LocationAdmin({ data, flash, reload, caps }: any) {
               <div className="pt"><strong>{s.employee_name}</strong><span>{[s.employee, s.designation, s.project].filter(Boolean).join(" · ")}</span></div>
             </div>
             {(s.locations || []).length ? s.locations.map((l: any) => (
-              <div key={l.assignment} style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 0 0 46px" }}>
-                <span style={{ flex: 1, fontSize: 13 }}>{l.location_name} <span style={{ color: "var(--faint)" }}>· {l.radius_meter} m</span></span>
-                <button className="btn danger sm" style={{ width: "auto", padding: "0 12px" }} type="button" disabled={isAnyBusy} onClick={() => removeAssignment(l.assignment, l.location_name, s.employee_name)}>{isBusy(`remove-assignment-${l.assignment}`) ? "…" : "Remove"}</button>
+              <div key={l.assignment}>
+                <div style={{ display: "flex", alignItems: "center", gap: 6, padding: "6px 0 0 46px" }}>
+                  <span style={{ flex: 1, fontSize: 13 }}>{l.location_name} <span style={{ color: "var(--faint)" }}>· {l.radius_meter} m</span></span>
+                  {assignmentButtons(l.assignment, Number(l.radius_meter), l.location_name, s.employee_name, s.locations.length === 1)}
+                </div>
+                {radiusEditor(l.assignment, 46)}
               </div>
-            )) : <div style={{ padding: "6px 0 0 46px", fontSize: 13, color: "var(--faint)" }}>No location assigned</div>}
+            )) :<div style={{ padding: "6px 0 0 46px", fontSize: 13, color: "var(--faint)" }}>No location assigned</div>}
           </div>
         )) : <div className="empty"><h3>No staff</h3><p>No staff match this search.</p></div>}
         {staffShown.length > staffCap && <div className="empty"><p>Showing {staffCap} of {staffShown.length}. Search to find others.</p></div>}

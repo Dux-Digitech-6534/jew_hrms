@@ -221,4 +221,16 @@ export const DICT_6: Array<[string, string, string]> = [
   ["Loading face check…", "फ़ेस चेक लोड हो रहा है…", "Face check load ho raha hai…"],
   ["The face check did not load on this phone. Check your internet, close the app fully, open it again and try.", "इस फ़ोन पर फ़ेस चेक लोड नहीं हुआ। इंटरनेट जाँचें, ऐप पूरी तरह बंद करके फिर खोलें और दोबारा कोशिश करें।", "Is phone par face check load nahi hua. Internet check karein, app poori tarah band karke dobara kholein aur phir try karein."],
   ["Blink only when the screen says BLINK NOW. Keep your eyes open until then, and try again.", "पलक तभी झपकाएँ जब स्क्रीन पर \"अभी पलक झपकाएँ\" आए। तब तक आँखें खुली रखें और फिर से कोशिश करें।", "Blink tabhi karein jab screen par \"ABHI BLINK KAREIN\" aaye. Tab tak aankhen khuli rakhein aur phir try karein."],
+  // Locations screen: Dept Head changes a staff member's radius / removes one of his locations (15 Dec 2026)
+  ["Radius", "दायरा", "Radius"],
+  ["Save", "सेव करें", "Save karein"],
+  ["Radius changed", "दायरा बदल दिया गया", "Radius badal diya gaya"],
+  ["The new radius works from the next Mark In / Mark Out.", "नया दायरा अगले मार्क इन / मार्क आउट से लागू होगा।", "Naya radius agle Mark In / Mark Out se lagu hoga."],
+  ["Radius not changed", "दायरा नहीं बदला", "Radius nahi badla"],
+  ["Check radius", "दायरा जाँचें", "Radius check karein"],
+  ["Radius must be at least 20 m.", "दायरा कम से कम 20 मीटर होना चाहिए।", "Radius kam se kam 20 m hona chahiye."],
+  ["Enter the radius in metres.", "दायरा मीटर में लिखें।", "Radius meter me likhein."],
+  ["This location is no longer assigned.", "यह लोकेशन अब असाइन नहीं है।", "Ye location ab assign nahi hai."],
+  ["New radius in metres. Smaller = staff must stand closer to the site.", "नया दायरा मीटर में। कम दायरा = कर्मचारी को साइट के और पास रहना होगा।", "Naya radius meter me. Kam radius = employee ko site ke aur paas rehna hoga."],
+  ["This is their only location. They cannot mark attendance at all until a new location is assigned.", "यह इनकी अकेली लोकेशन है। नई लोकेशन असाइन होने तक ये हाज़िरी नहीं लगा पाएँगे।", "Ye inki akeli location hai. Nayi location assign hone tak ye attendance nahi laga payenge."],
 ];

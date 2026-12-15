@@ -3763,7 +3763,9 @@ def assign_employee_location(employee=None, location=None, radius_meter=None):
 	doc = frappe.get_doc("JEW Employee Location Assignment", name) if name else frappe.new_doc("JEW Employee Location Assignment")
 	doc.employee = employee
 	doc.location = location_name
-	doc.radius_meter = int(radius_meter or frappe.db.get_value("JEW Attendance Location", location_name, "default_radius_meter") or 100)
+	radius = int(radius_meter or frappe.db.get_value("JEW Attendance Location", location_name, "default_radius_meter") or 100)
+	cap = _hod_radius_cap(employee)
+	doc.radius_meter = min(radius, cap) if cap is not None else radius   # 15 Dec 2026: a Dept Head stays within the Rules Center limit
 	doc.is_active = 1
 	doc.save(ignore_permissions=True)
 	frappe.db.commit()
@@ -3782,6 +3784,48 @@ def remove_employee_location(assignment=None, employee=None, location=None):
 	frappe.db.set_value("JEW Employee Location Assignment", name, "is_active", 0)
 	frappe.db.commit()
 	return _ok(message="Location assignment removed")
+
+
+# 15 Dec 2026: Locations screen - a Department Head (and HR / Admin) can change the geofence radius of a location
+# assigned to one of his staff. HR / Admin / MD have no upper limit; a Department Head can set at most the Rules Center
+# "mark.hod_max_radius" (default 100 m), so he can tighten a radius but not open it wider than the company limit.
+LOC_RADIUS_MIN = 20
+
+
+def _hod_radius_cap(employee=None):
+	"""None = no limit (HR / Admin / MD, i.e. no HOD scope). A Department Head: the Rules Center limit (default 100 m)."""
+	if _hod_scope() is None:
+		return None
+	try:
+		return max(LOC_RADIUS_MIN, int(float(_hr_rule("mark.hod_max_radius", 100, employee) or 100)))
+	except Exception:
+		return 100
+
+
+@frappe.whitelist()
+def set_employee_location_radius(assignment=None, radius_meter=None):
+	_require_login()
+	if not assignment or not frappe.db.exists("JEW Employee Location Assignment", assignment):
+		return _fail("Assignment is required.", "validation_error")
+	doc = frappe.get_doc("JEW Employee Location Assignment", assignment)
+	if not _can_manage_employee(doc.employee):
+		return _fail("You do not have permission for this employee.", "permission_denied")
+	if not int(doc.is_active or 0):
+		return _fail("This location is no longer assigned.", "validation_error")
+	try:
+		radius = int(round(float(radius_meter)))
+	except (TypeError, ValueError):
+		return _fail("Enter the radius in metres.", "validation_error")
+	if radius < LOC_RADIUS_MIN:
+		return _fail("Radius must be at least 20 m.", "validation_error")
+	cap = _hod_radius_cap(doc.employee)
+	if cap is not None and radius > cap:
+		return _fail("Department Heads can set a radius of at most {0} m. Ask HR for a bigger radius.".format(cap), "validation_error")
+	old = doc.radius_meter
+	doc.radius_meter = radius
+	doc.save(ignore_permissions=True)
+	frappe.db.commit()
+	return _ok({"assignment": doc.name, "employee": doc.employee, "location": doc.location, "radius_meter": radius, "old_radius_meter": old}, "Radius changed")
 
 
 @frappe.whitelist()
