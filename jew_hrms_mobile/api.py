@@ -1637,9 +1637,11 @@ def _finalize_od_half_present(employee, attendance_date, in_time=None, out_time=
 	if not req:
 		return None
 	att = frappe.db.get_value("Attendance", {"employee": employee, "attendance_date": attendance_date, "docstatus": 1, "status": "Half Day"},
-	                          ["name", "attendance_request"], as_dict=True)
+	                          ["name", "attendance_request", "leave_type", "leave_application"], as_dict=True)
 	if not att or (att.attendance_request and att.attendance_request != req[0]):
 		return None
+	if att.leave_application or att.leave_type:
+		return None   # 15 Dec 2026: a half-day LEAVE stays Half Day - a duty for the other half never cancels the leave half
 	if not (in_time and out_time):
 		p = frappe.db.sql("select min(case when log_type = 'IN' then time end), max(case when log_type = 'OUT' then time end) "
 		                  "from `tabEmployee Checkin` where employee = %s and date(time) = %s", (employee, attendance_date))
@@ -8007,6 +8009,34 @@ def sync_statutory_deductions_on_ssa_submit(doc, method=None):
 # custom fields added for this).
 # ---------------------------------------------------------------------------
 
+def _od_on_half_leave_ok(employee, from_dt, to_dt, is_full_day, half_part, has_time):
+	"""15 Dec 2026 (Rules Center appr.od_half_leave): On Duty may be requested on a day that has an APPROVED HALF-DAY leave, for
+	the OTHER half - a half-day duty for the other half, or a "Particular Time" duty. HRMS alone refuses any Attendance Request
+	on a leave day ("No attendance records to create"). The leave keeps the day's attendance (Half Day + leave); the duty is
+	only recorded and approved, it never turns the leave's Half Day into Present (see _finalize_od_half_present)."""
+	try:
+		if not cint(_hr_rule("appr.od_half_leave", 1, employee)):
+			return False
+		if is_full_day and not has_time:
+			return False   # a whole-day duty cannot sit on a half-day leave
+		has_half = frappe.get_meta("Leave Application").has_field("custom_half_day_type")
+		for i in range(date_diff(to_dt, from_dt) + 1):
+			d = getdate(add_days(from_dt, i))
+			rows = frappe.get_all("Leave Application", filters={"employee": employee, "docstatus": 1, "status": "Approved",
+			                                                    "from_date": ["<=", d], "to_date": [">=", d]},
+			                      fields=["name", "half_day", "half_day_date", "from_date", "to_date"] + (["custom_half_day_type"] if has_half else []))
+			for r in rows:
+				half_here = cint(r.half_day) and (getdate(r.half_day_date) == d if r.half_day_date else getdate(r.from_date) == getdate(r.to_date) == d)
+				if not half_here:
+					return False   # a full leave day: no duty on it
+				if half_part and has_half and r.get("custom_half_day_type") and r.custom_half_day_type == half_part:
+					return False   # duty asked for the very half that is on leave
+		return True
+	except Exception:
+		frappe.log_error(frappe.get_traceback(), "JEW HRMS OD half-day leave check failed")
+		return False
+
+
 @frappe.whitelist()
 def request_on_duty(from_date=None, to_date=None, explanation=None, full_day=1, half_day_date=None, from_time=None, to_time=None, half_day_part=None):
 	"""Employee self-service: raise an On Duty request for a date range. Lands as
@@ -8072,6 +8102,9 @@ def request_on_duty(from_date=None, to_date=None, explanation=None, full_day=1, 
 	doc.jew_od_status = stage_status
 	if half_day_dt and from_dt == to_dt and frappe.db.exists("Attendance", {"employee": employee.name, "attendance_date": half_day_dt, "docstatus": 1, "status": "Half Day"}):
 		doc.flags.ignore_validate = True    # HRMS refuses a half-day request on a day already marked Half Day; the office half still has to be counted
+	elif _od_on_half_leave_ok(employee.name, from_dt, to_dt, is_full_day, half_part, bool(from_time and to_time)) and _od_nothing_to_create(doc):
+		# 15 Dec 2026: half-day leave day + duty for the other half - HRMS would refuse ("employee is on leave"); skip only that one check
+		doc.validate_no_attendance_to_create = lambda: None
 	try:
 		doc.insert(ignore_permissions=True)
 	except frappe.ValidationError as exc:

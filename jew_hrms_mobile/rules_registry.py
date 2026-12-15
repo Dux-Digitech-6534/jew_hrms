@@ -101,6 +101,7 @@ r("leave.bday_from", "leave", "Birthday policy", "Policy effective from", "Polic
 r("leave.bday_valid", "leave", "Birthday policy", "Credit valid until", "After the birthday", "select", "End of next month", source="birthday_policy.py:42-51", levels="C", options=["Same month", "End of next month", "3 months"])
 
 # ---------------- Approval flow ----------------
+r("appr.od_half_leave", "approval", "On Duty", "On Duty on a half-day leave day (other half)", "On = an employee with an APPROVED half-day leave can still request On Duty for the OTHER half of that day (a half-day duty for the other half, or a Particular Time duty). The day stays Half Day with the leave; the duty is recorded and approved as usual. Off = HRMS's own rule: no On Duty at all on a leave day", "check", 1, source="api.py _od_on_half_leave_ok")
 r("appr.stages", "approval", "Leave stages", "Leave approval stages", "Order (approval chains become their own setting in Phase 7)", "text", "Dept Head → MD → HR", source="api.py:3066-3095", levels="")
 r("appr.skip_md", "approval", "Leave stages", "Skip MD for same-day / back-dated leave", "Straight to HR after the Dept Head", "check", 1, source="api.py:3013")
 r("appr.md", "approval", "Leave stages", "MD user", "MD stage of leave", "text", "", legacy="single:HR Settings.custom_leave_md_user", source="HR Settings custom_leave_md_user", levels="C")
@@ -231,4 +232,6 @@ WIRED = {
 	"mark.phone_login_lock",
 	# round 14 – no plain film scan for attendance (10 Dec 2026)
 	"a.require_guided_scan",
+	# round 16 - On Duty on a half-day leave day, other half (15 Dec 2026)
+	"appr.od_half_leave",
 }
