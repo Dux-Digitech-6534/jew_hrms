@@ -1051,9 +1051,9 @@ function StaffRequests({ flash }: any) {
         <div className="row" key={`${r.kind}-${r.name}`} style={{ alignItems: "flex-start" }}>
           <div className="mid">
             <strong>{r.employee_name}</strong>
-            <span>{r.designation ? <>{r.designation} · </> : null}<span>{r.type_label}</span></span>
+            <span>{r.designation ? `${r.designation} · ` : ""}<i style={{ fontStyle: "normal" }}>{r.type_label}</i></span>
             <small style={{ display: "block", fontSize: 12, marginTop: 3 }}>
-              {r.sub ? <><span>{r.sub}</span> · </> : null}{r.from}{r.to ? ` – ${r.to}` : ""}{r.time ? ` · ${r.time}` : ""}{r.days ? <> · <span>{`${r.days} ${r.days === 1 ? "day" : "days"}`}</span></> : null}
+              {r.sub ? <><i style={{ fontStyle: "normal" }}>{r.sub}</i>{" · "}</> : null}{r.from}{r.to ? ` – ${r.to}` : ""}{r.time ? ` · ${r.time}` : ""}{r.days ? <>{" · "}<i style={{ fontStyle: "normal" }}>{`${r.days} ${r.days === 1 ? "day" : "days"}`}</i></> : null}
             </small>
             {r.reason ? <small style={{ display: "block", fontSize: 11.5, color: "var(--muted)", marginTop: 2 }}>{`Reason: ${r.reason}`}</small> : null}
             {r.decision ? <small style={{ display: "block", fontSize: 11.5, color: "var(--muted)", marginTop: 2 }}>{`Decision: ${r.decision}`}</small> : null}
