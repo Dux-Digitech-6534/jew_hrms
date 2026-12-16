@@ -531,6 +531,7 @@ def _fetch_rows(from_date, to_date):
 		left join `tabJEW Punch Audit` a on a.checkin = c.name
 		left join `tabEmployee` e on e.name = c.employee
 		where c.time >= %(f)s and c.time < %(t)s
+		  and e.status = 'Active'   -- 16 Dec 2026: Inactive / Left employees are not shown on the Punch audit page
 		order by c.time desc
 		""",
 		{"f": "%s 00:00:00" % from_date, "t": "%s 00:00:00" % add_days(to_date, 1)},
@@ -1648,7 +1649,7 @@ def _report(period, f, t, label):
 		"""select name, employee_name, department, designation, company, holiday_list, default_shift, date_of_joining, relieving_date, status,
 		          ifnull(user_id, '') as user_id
 		   from `tabEmployee`
-		   where (status = 'Active' or ifnull(relieving_date, '2000-01-01') >= %(d0)s or name in %(hd)s)"""
+		   where status = 'Active'"""   # 16 Dec 2026: Active only (was: also employees who left in the period / had data)
 		+ (" and name in %(sc)s" if sc is not None else "") + " order by employee_name", arg, as_dict=True)
 
 	pols = {}
@@ -2340,8 +2341,9 @@ def _tc_mobile(*vals):
 def _time_change_rows(f, t):
 	from datetime import datetime as _dt
 	sc = _scope()
-	emps = {e.name: e for e in frappe.get_all("Employee", fields=["name", "employee_name", "designation", "department", "custom_project", "cell_number",
-	                                                               "user_id", "default_shift", "custom_dept_head_email"], limit_page_length=0)}
+	emps = {e.name: e for e in frappe.get_all("Employee", filters={"status": "Active"},   # 16 Dec 2026: Active only
+	                                          fields=["name", "employee_name", "designation", "department", "custom_project", "cell_number",
+	                                                  "user_id", "default_shift", "custom_dept_head_email"], limit_page_length=0)}
 	projects = {p.name: p.project_name for p in frappe.get_all("Project", fields=["name", "project_name"])}
 	shifts = {s.name: (_tc_time(s.start_time), _tc_time(s.end_time)) for s in frappe.get_all("Shift Type", fields=["name", "start_time", "end_time"])}
 	for k, (st, en) in list(shifts.items()):
