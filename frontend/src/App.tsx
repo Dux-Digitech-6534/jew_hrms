@@ -37,6 +37,7 @@ type Caps = {
   is_hr?: boolean;
   is_owner?: boolean;
   is_dept_head?: boolean;
+  is_attendance_viewer?: boolean;
   approval_level?: string;
 };
 
@@ -64,7 +65,8 @@ function applyAdminRoleVisibility(userCaps: Partial<Caps>, userRoles: unknown): 
   const isDeptHead = Boolean(userCaps.is_dept_head);
   // A department head holds no admin ROLE but the backend flags them; grant them the
   // (backend-scoped) admin panel too. Full admins still come through the role check.
-  const adminAllowed = canAccessAdmin(userRoles) || isDeptHead;
+  // 16 Dec 2026: a view-only staff list (server: jew_attendance_viewers) also opens the Admin tab - Employees + Attendance calendar only
+  const adminAllowed = canAccessAdmin(userRoles) || isDeptHead || Boolean(userCaps.is_attendance_viewer);
   return {
     ...DENY,
     ...userCaps,
@@ -882,7 +884,7 @@ function MenuDrawer({ open, caps, active, session, openView, onClose, onLogout }
     caps.can_approve_late_early_hr && { view: "lateEarlyApprovalHr", label: "Late/Early — HR approval", icon: "check" },
     caps.can_approve_on_duty && { view: "onDutyApproval", label: "On Duty approval", icon: "check" },
     caps.can_decide_cancellations && { view: "cancellationApproval", label: "Cancellations", icon: "close" },
-    caps.can_view_admin && { view: "employees", label: "Employees", icon: "users" },
+    caps.can_view_admin && (caps.can_register_face || !caps.is_attendance_viewer) && { view: "employees", label: "Employees", icon: "users" },
     caps.can_view_admin && { view: "history", label: "Attendance calendar", icon: "calendar" },
     caps.can_view_my_decisions && { view: "myDecisions", label: "My decisions", icon: "check" },
     caps.can_cancel_team_leave && { view: "teamLeaves", label: "Staff leaves", icon: "leaf" },
@@ -2399,7 +2401,7 @@ function Admin({ open, caps, data }: any) {
       {caps.can_approve_late_early_hr && <Mod icon="check" cyan title="Late/Early — HR approval" sub="Final sign-off after Dept Head" onClick={() => open("lateEarlyApprovalHr")} />}
       {caps.can_approve_on_duty && <Mod icon="briefcase" title="On Duty approval" sub="Approve or reject requests" onClick={() => open("onDutyApproval")} />}
       {caps.can_decide_cancellations && <Mod icon="close" title="Cancellations" sub="Approve/reject cancellation requests" onClick={() => open("cancellationApproval")} />}
-      {caps.can_view_admin && <Mod icon="users" cyan title="Employees" sub="Face / location status" onClick={() => open("employees")} />}
+      {caps.can_view_admin && (caps.can_register_face || !caps.is_attendance_viewer) && <Mod icon="users" cyan title="Employees" sub="Face / location status" onClick={() => open("employees")} />}
       {caps.can_view_admin && <Mod icon="calendar" title="Attendance calendar" sub="Employee-wise day view" onClick={() => open("history")} />}
       {caps.can_view_my_decisions && <Mod icon="check" cyan title="My decisions" sub="Monthly summary of what you approved / marked" onClick={() => open("myDecisions")} />}
       {caps.can_cancel_team_leave && <Mod icon="leaf" title="Staff leaves" sub="See your staff's leave, cancel if needed" onClick={() => open("teamLeaves")} />}

@@ -2279,6 +2279,7 @@ def capabilities():
 	is_owner = _is_owner()
 	is_hr = _is_hr()
 	is_dept_head = _is_any_dept_head()
+	is_viewer = bool(_attendance_viewer_ids())   # 16 Dec 2026: view-only staff list (Admin tab: Employees + Attendance calendar)
 	has_employee = bool(employee)
 	return {
 		"can_mark_attendance": has_employee,
@@ -2298,7 +2299,8 @@ def capabilities():
 		"can_approve_late_early": is_dept_head,
 		"can_approve_late_early_hr": _is_workflow_hr(),
 		"can_decide_cancellations": _is_workflow_hr(),
-		"can_view_admin": _can_access_admin() or is_dept_head,
+		"can_view_admin": _can_access_admin() or is_dept_head or is_viewer,
+		"is_attendance_viewer": is_viewer,
 		"can_manage_leave_policy": is_admin or is_hr,
 		"can_manage_shift_policy": is_admin or is_hr,
 		"can_manage_regularization": is_admin or is_hr,
@@ -2955,7 +2957,7 @@ def get_attendance_calendar(employee=None, month=None):
 	if employee:
 		if not frappe.db.exists("Employee", employee):
 			return _fail("Employee not found.", "not_found")
-		if not _can_view_attendance_of(employee):
+		if not (_can_view_attendance_of(employee) or employee in _attendance_viewer_ids()):   # viewer: see only (can_change stays off)
 			return _fail("You do not have permission to view this employee's attendance.", "permission_denied")
 		emp = frappe.get_doc("Employee", employee)
 	else:
@@ -3444,6 +3446,22 @@ def _attendance_team_names(user=None):
 	if _np26_on() and str(u).lower() in {str(x).lower() for x in (_hr_rule("appr.project_editors", frappe.conf.get("jew_project_attendance_editors")) or [])}:
 		names |= _np26_project_employees()
 	return names
+
+
+def _attendance_viewer_ids(user=None):
+	"""16 Dec 2026: view-only staff lists. site_config "jew_attendance_viewers" = {"user@email": ["HR-EMP-...", ...]} - that
+	user may SEE these employees' attendance calendar (no change buttons), pick them in the app and see their punches in
+	Punch audit. Nothing else: no approvals, no attendance changes (_can_view_attendance_of is NOT widened). Empty set = none."""
+	u = user or frappe.session.user
+	conf = frappe.conf.get("jew_attendance_viewers") or {}
+	if not u or u == "Guest" or not isinstance(conf, dict) or not conf:
+		return set()
+	emails = {str(u).strip().lower(), str(frappe.db.get_value("User", u, "email") or u).strip().lower()}
+	out = set()
+	for k, v in conf.items():
+		if str(k).strip().lower() in emails:
+			out.update(str(x).strip() for x in (v if isinstance(v, (list, tuple)) else [v]) if x)
+	return out
 
 
 def _can_view_attendance_of(employee, user=None):
@@ -6881,7 +6899,8 @@ def get_on_leave_today(on_date=None):
 	_require_login()
 	is_admin_access = _can_access_admin()
 	is_dept_head = _is_any_dept_head()
-	if not (is_admin_access or is_dept_head):
+	viewer = _attendance_viewer_ids()   # 16 Dec 2026: a view-only staff list sees its own staff on leave
+	if not (is_admin_access or is_dept_head or viewer):
 		frappe.throw(_("Permission denied"), frappe.PermissionError)
 	day = getdate(on_date or today())
 	rows = frappe.get_all(
@@ -6899,9 +6918,10 @@ def get_on_leave_today(on_date=None):
 			approved = str(frappe.db.get_value("Leave Application", r.name, "jew_hrms_approval_status") or "").lower() == "approved"
 		if not approved:
 			continue
-		if not is_admin_access and not _can_manage_employee(r.employee):
+		in_list = r.employee in viewer
+		if not is_admin_access and not in_list and not _can_manage_employee(r.employee):
 			continue
-		if not _in_hod_scope(r.employee):
+		if not in_list and not _in_hod_scope(r.employee):
 			continue
 		result.append({
 			"employee": r.employee,
@@ -8551,7 +8571,8 @@ def get_employee_list(search=None, limit=0, team_only=0):
 	_require_login()
 	is_admin_access = _can_access_admin()
 	is_dept_head = _is_any_dept_head()
-	if not (is_admin_access or is_dept_head):
+	viewer = _attendance_viewer_ids()   # 16 Dec 2026: view-only staff list (site_config jew_attendance_viewers)
+	if not (is_admin_access or is_dept_head or viewer):
 		return _fail("You do not have permission.", "permission_denied")
 	# The mobile app's employee pickers (Assign Location, admin Employee search, ...)
 	# fetch this list ONCE with no `search` and then filter client-side as the user
@@ -8574,13 +8595,14 @@ def get_employee_list(search=None, limit=0, team_only=0):
 		team = frappe.get_all("Employee", filters={"status": "Active", "custom_dept_head_email": ["in", list({uemail, u})]}, pluck="name")
 		if restrict_to_team:
 			team = sorted(_attendance_team_names(u))   # attendance calendar: also the teams of the Department Heads under him
+		team = sorted(set(team) | viewer)
 		own = _get_employee_for_user(u)
 		if own and own.name not in team:
 			team.append(own.name)
 		filters["name"] = ["in", team or ["__none__"]]
 	scope = _hod_scope()
 	if is_admin_access and not restrict_to_team and scope is not None:
-		filters["name"] = ["in", sorted(scope) or ["__none__"]]   # HOD with the Admin role: only his own staff
+		filters["name"] = ["in", sorted(set(scope) | viewer) or ["__none__"]]   # HOD with the Admin role: only his own staff
 	or_filters = None
 	if search:
 		search_text = f"%{str(search).strip()}%"

@@ -216,7 +216,7 @@ function jewPunchAuditBuild(page) {
 		ROWS.forEach((p) => {
 			p.sev = Math.max(0, ...p.flags.map((f) => f.sev || 0));
 			p.d = parseD(p.date);
-			if (!EMP[p.employee]) EMP[p.employee] = { id: p.employee, name: p.name || p.employee, dept: p.dept || "" };
+			if (!EMP[p.employee]) EMP[p.employee] = { id: p.employee, name: p.name || p.employee, dept: p.dept || "", desig: p.desig || "" };
 		});
 	}
 	function fillSelects() {
@@ -415,7 +415,7 @@ function jewPunchAuditBuild(page) {
 		const locCell = p.loc ? '<div style="font-weight:500">' + esc(p.loc) + '</div><div class="mono sub">' + (p.dist != null ? p.dist + " m of " + p.radius + " m" : "") + '</div>' : '<span class="sub">—</span>' + (p.added_by ? '<div class="sub">by ' + esc(p.added_by.split("@")[0]) + '</div>' : "");
 		return '<tr data-id="' + esc(p.id) + '" tabindex="0"' + (p.reviewed ? ' class="rev"' : "") + '>'
 			+ '<td class="c-photo">' + photo + '</td>'
-			+ '<td class="c-emp emp"><b>' + esc(p.name) + '</b><span><span class="id" style="font-size:12px">' + esc(p.employee) + '</span> · ' + esc(p.dept) + '</span></td>'
+			+ '<td class="c-emp emp"><b>' + esc(p.name) + '</b><span><span class="id" style="font-size:12px">' + esc(p.employee) + '</span> · ' + esc(p.dept) + (p.desig ? ' · ' + esc(p.desig) : "") + '</span></td>'
 			+ '<td class="c-punch"><span class="badge mono ' + (p.type === "IN" ? "cyan" : "iris") + '">' + esc(p.type) + '</span><span class="tm">' + fmtT(p.t) + '</span><span class="dtm">' + dayLabel(p) + ' · ' + esc(p.source) + '</span></td>'
 			+ '<td class="c-loc loc">' + locCell + '</td>'
 			+ '<td class="c-face">' + face + '</td><td class="c-dev">' + dev + '</td><td class="c-ip">' + ip + '</td><td class="c-clk">' + clk + '</td>'
@@ -469,7 +469,7 @@ function jewPunchAuditBuild(page) {
 		const title = S.range === "month" ? monthLabel(S.month) : fmtDs(parseD(S.from)) + " – " + fmtDs(parseD(S.to));
 		const withPhoto = mine.filter((p) => p.photo).length;
 		const head = '<div class="empH"><button type="button" class="btn ghost sm" data-v="back">' + ic("chevron", 13) + 'Employee summary</button><div class="thumb ini">' + esc(ini(e.name)) + '</div>'
-			+ '<div class="emp"><b>' + esc(e.name) + '</b><span><span class="id" style="font-size:12px">' + esc(e.id) + '</span>' + (e.dept ? ' · ' + esc(e.dept) : "") + '</span></div><div class="sp"></div>'
+			+ '<div class="emp"><b>' + esc(e.name) + '</b><span><span class="id" style="font-size:12px">' + esc(e.id) + '</span>' + (e.dept ? ' · ' + esc(e.dept) : "") + (e.desig ? ' · ' + esc(e.desig) : "") + '</span></div><div class="sp"></div>'
 			+ '<span class="sub">' + dates.length + (dates.length === 1 ? " day" : " days") + ' · ' + mine.length + (mine.length === 1 ? " punch" : " punches") + ' · ' + withPhoto + (withPhoto === 1 ? " photo" : " photos") + '</span>'
 			+ '<button type="button" class="btn sm wal" data-wa="' + esc(e.id) + '">' + ic("wa", 14) + 'WhatsApp</button>'
 			+ '<button type="button" class="btn sm" data-v="table">' + ic("layers", 13) + 'All punches table</button></div>';
@@ -517,7 +517,7 @@ function jewPunchAuditBuild(page) {
 		const body = arr.map((o) => {
 			const e = EMP[o.id], nd = Object.keys(o.day).length, avg = o.faces.length ? (o.faces.reduce((a, b) => a + b, 0) / o.faces.length).toFixed(2) : "";
 			T.n += o.n; T.ph += o.ph; T.inn += o.inn; T.out += o.out; T.man += o.man; T.fl += o.fl; T.days += nd;
-			return '<tr class="mrow" data-emp="' + esc(e.id) + '" tabindex="0"><td class="emp" style="min-width:230px"><div class="nmw"><div><b>' + esc(e.name) + '</b><span><span class="id" style="font-size:12px">' + esc(e.id) + '</span> · ' + esc(e.dept) + '</span></div>'
+			return '<tr class="mrow" data-emp="' + esc(e.id) + '" tabindex="0"><td class="emp" style="min-width:230px"><div class="nmw"><div><b>' + esc(e.name) + '</b><span><span class="id" style="font-size:12px">' + esc(e.id) + '</span> · ' + esc(e.dept) + (e.desig ? ' · ' + esc(e.desig) : "") + '</span></div>'
 				+ '<button type="button" class="wa" data-wa="' + esc(e.id) + '" title="' + esc("WhatsApp message to " + e.name) + '" aria-label="Send WhatsApp message">' + ic("wa", 15) + '</button></div></td>'
 				+ '<td><span class="num">' + nd + '</span>' + (days ? '<span class="sub"> / ' + days.length + '</span>' : "") + '</td>'
 				+ '<td><span class="num">' + o.n + '</span></td><td><span class="num">' + o.inn + '</span></td><td><span class="num">' + o.out + '</span></td>'
@@ -545,7 +545,7 @@ function jewPunchAuditBuild(page) {
 		if (!arr.length) return shell(list, meta + emptyBody("No employees in this view", "Try widening the date range."));
 		return shell(list, meta + '<div class="egrid">' + arr.map((o) => {
 			const e = EMP[o.id], avg = o.faces.length ? (o.faces.reduce((a, b) => a + b, 0) / o.faces.length).toFixed(2) : "—";
-			return '<div class="ecard" data-emp="' + esc(e.id) + '"><div class="hd"><div class="thumb ini">' + esc(ini(e.name)) + '</div><div class="emp" style="flex:1;min-width:0"><b>' + esc(e.name) + '</b><span><span class="id" style="font-size:12px">' + esc(e.id) + '</span> · ' + esc(e.dept) + '</span></div>' + (o.fl ? tag("err", o.fl + (o.fl === 1 ? " flag" : " flags")) : tag("ok", "Clean")) + '</div>'
+			return '<div class="ecard" data-emp="' + esc(e.id) + '"><div class="hd"><div class="thumb ini">' + esc(ini(e.name)) + '</div><div class="emp" style="flex:1;min-width:0"><b>' + esc(e.name) + '</b><span><span class="id" style="font-size:12px">' + esc(e.id) + '</span> · ' + esc(e.dept) + (e.desig ? ' · ' + esc(e.desig) : "") + '</span></div>' + (o.fl ? tag("err", o.fl + (o.fl === 1 ? " flag" : " flags")) : tag("ok", "Clean")) + '</div>'
 				+ '<div class="st"><div><b>' + o.n + '</b><span>Punches</span></div><div><b>' + o.dev.size + '</b><span>Devices</span></div><div><b>' + avg + '</b><span>Avg face</span></div></div>'
 				+ '<div><div class="lbl" style="margin-bottom:5px;font-size:10.5px">Face distance trend · red line is the limit</div>' + spark(o.id) + '</div></div>';
 		}).join("") + '</div>');
@@ -721,7 +721,7 @@ function jewPunchAuditBuild(page) {
 	function exCalendar(e) {
 		const c = e.c, td = todayStr();
 		const head = '<div class="empH"><button type="button" class="btn ghost sm" data-ex="back">' + ic("chevron", 13) + 'Exceptions</button><div class="thumb ini">' + esc(ini(e.name)) + '</div>'
-			+ '<div class="emp"><b>' + esc(e.name) + '</b><span><span class="id" style="font-size:12px">' + esc(e.id) + '</span>' + (e.dept ? ' · ' + esc(e.dept) : "") + '</span></div><div class="sp"></div>'
+			+ '<div class="emp"><b>' + esc(e.name) + '</b><span><span class="id" style="font-size:12px">' + esc(e.id) + '</span>' + (e.dept ? ' · ' + esc(e.dept) : "") + (e.desig ? ' · ' + esc(e.desig) : "") + '</span></div><div class="sp"></div>'
 			+ '<span class="sub">Late ' + c.late_punch + ' · Early ' + c.early_punch + ' · Leave ' + nfx(c.leave_days) + ' d · Incomplete ' + c.inc + (c.pend ? ' · ' + c.pend + ' pending' : "") + '</span></div>';
 		const boxes = EXD.days.filter((d) => d <= td || exCellOf(e.id, d)).map((d) => {
 			const x = exCellOf(e.id, d) || {}, dt = parseD(d), code = x.s || "", off = code === "H" || (!code && dt.getDay() === 0);
@@ -1381,7 +1381,7 @@ function jewPunchAuditBuild(page) {
 			+ (p.live != null ? '<div class="fact"><span class="lbl">Liveness score</span><b class="mono">' + p.live.toFixed(2) + '</b><span class="sub">' + esc(DATA.liveness_mode || "off") + ' mode</span></div>' : "")
 			+ (p.acc != null ? '<div class="fact"><span class="lbl">GPS accuracy</span><b class="mono">' + p.acc + ' m</b></div>' : "")
 			+ '</div>';
-		return '<div class="dhead"><div class="thumb' + (p.photo ? "" : " ini") + '">' + (p.photo ? '<img src="' + photoUrl(p) + '" alt="">' : esc(ini(p.name))) + '</div><div style="flex:1;min-width:0"><div class="lbl" style="margin-bottom:2px">Punch details</div><h2>' + esc(p.name) + '</h2><div class="sub"><span class="id" style="font-size:12px">' + esc(p.employee) + '</span> · ' + esc(p.dept) + ' · ' + esc(p.type) + ' <span class="mono">' + fmtT(p.t) + '</span> · ' + dayLabel(p) + '</div></div><button class="ibtn" data-close aria-label="Close">' + ic("close", 16) + '</button></div>'
+		return '<div class="dhead"><div class="thumb' + (p.photo ? "" : " ini") + '">' + (p.photo ? '<img src="' + photoUrl(p) + '" alt="">' : esc(ini(p.name))) + '</div><div style="flex:1;min-width:0"><div class="lbl" style="margin-bottom:2px">Punch details</div><h2>' + esc(p.name) + '</h2><div class="sub"><span class="id" style="font-size:12px">' + esc(p.employee) + '</span> · ' + esc(p.dept) + (p.desig ? ' · ' + esc(p.desig) : "") + ' · ' + esc(p.type) + ' <span class="mono">' + fmtT(p.t) + '</span> · ' + dayLabel(p) + '</div></div><button class="ibtn" data-close aria-label="Close">' + ic("close", 16) + '</button></div>'
 			+ '<div class="dbody">'
 			+ '<div><div class="lbl sec">Photo comparison</div><div class="photos"><div class="pbox"><div class="im' + (p.photo ? " has" : "") + '">' + punchPhoto + '</div><div class="cap"><span class="lbl">Punch photo</span><span class="mono sub">' + fmtT(p.t) + '</span></div></div><div class="pbox"><div class="im">' + facePhoto + '</div><div class="cap"><span class="lbl">Registered face</span></div></div></div></div>'
 			+ '<div><div class="lbl sec">Why it was flagged</div>' + issues + '</div>'

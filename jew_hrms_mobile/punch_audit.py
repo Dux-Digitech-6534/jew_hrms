@@ -131,6 +131,15 @@ def _scope():
 		return cached[1]
 	roles = set(frappe.get_roles(user))
 	sc = _team_ids(user) if (TEAM_ONLY_ROLE in roles or not (roles & AUDIT_ROLES)) else None
+	# 16 Dec 2026: a view-only staff list (site_config jew_attendance_viewers, e.g. a supervisor's valvemen / guards) adds those
+	# employees to a team-only view
+	if sc is not None:
+		try:
+			extra = _api()._attendance_viewer_ids(user)
+		except Exception:
+			extra = set()
+		if extra:
+			sc = set(sc) | extra
 	lock = _project_lock(user)
 	if lock is not None:
 		allowed = set(frappe.get_all("Employee", filters={"custom_project": ["in", sorted(lock)]}, pluck="name")) if lock else set()
@@ -513,7 +522,7 @@ def _fetch_rows(from_date, to_date):
 	rows = frappe.db.sql(
 		"""
 		select c.name as checkin, c.employee, c.employee_name, c.log_type, c.time, c.device_id as c_device, c.owner as c_owner,
-		       c.latitude, c.longitude, e.department,
+		       c.latitude, c.longitude, e.department, e.designation,
 		       a.name as audit, a.source as a_source, a.location_name, a.distance_m, a.radius_m, a.gps_accuracy,
 		       a.face_distance, a.face_threshold, a.liveness_score, a.liveness_mode,
 		       a.device_id, a.device_model, a.os_version, a.browser, a.ip_address,
@@ -563,7 +572,7 @@ def _fetch_rows(from_date, to_date):
 				loc, dist, radius = best[0], round(best[1], 1), best[2]
 		t = get_datetime(r.time)
 		out.append({
-			"id": r.checkin, "audit": r.audit, "employee": r.employee, "name": r.employee_name, "dept": r.department or "",
+			"id": r.checkin, "audit": r.audit, "employee": r.employee, "name": r.employee_name, "dept": r.department or "", "desig": r.designation or "",
 			"date": t.strftime("%Y-%m-%d"), "t": t.hour * 60 + t.minute, "sec": t.second, "type": r.log_type,
 			"source": src, "added_by": (r.c_owner if src == "HR Manual" else None),
 			"loc": loc, "dist": dist, "radius": radius, "acc": (flt(r.gps_accuracy) or None) if has_audit else None,
