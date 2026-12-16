@@ -43,7 +43,7 @@ type Caps = {
 
 type View =
   | "dashboard" | "attendance" | "history" | "leave" | "lateEarly" | "regularizationRequest" | "admin" | "face" | "selfFace" | "faceApproval" | "phoneApproval" | "location"
-  | "leaveApproval" | "lateEarlyApproval" | "lateEarlyApprovalHr" | "cancellationApproval" | "leavePolicy" | "shiftPolicy" | "regularization" | "employees" | "approvers" | "onDuty" | "onDutyApproval" | "myDecisions" | "teamLeaves"
+  | "leaveApproval" | "lateEarlyApproval" | "lateEarlyApprovalHr" | "cancellationApproval" | "leavePolicy" | "shiftPolicy" | "regularization" | "employees" | "approvers" | "onDuty" | "onDutyApproval" | "myDecisions" | "teamLeaves" | "staffRequests"
   | "notifications" | "profile" | "settings";
 
 const DENY: Caps = {
@@ -55,7 +55,7 @@ const DENY: Caps = {
 
 const REMEMBER_LOGIN_KEY = "jew_hrms_remember_login";
 const ADMIN_ACCESS_ROLES = ["JEW HRMS Admin", "JEW HRMS HR", "JEW HRMS Owner"];
-const ADMIN_VIEWS: ReadonlySet<View> = new Set<View>(["admin", "face", "location", "leaveApproval", "lateEarlyApproval", "lateEarlyApprovalHr", "cancellationApproval", "leavePolicy", "shiftPolicy", "regularization", "employees", "approvers", "onDutyApproval", "myDecisions", "teamLeaves"]);
+const ADMIN_VIEWS: ReadonlySet<View> = new Set<View>(["admin", "face", "location", "leaveApproval", "lateEarlyApproval", "lateEarlyApprovalHr", "cancellationApproval", "leavePolicy", "shiftPolicy", "regularization", "employees", "approvers", "onDutyApproval", "myDecisions", "teamLeaves", "staffRequests"]);
 
 function canAccessAdmin(userRoles: unknown) {
   return Array.isArray(userRoles) && userRoles.some((role) => ADMIN_ACCESS_ROLES.includes(String(role).trim()));
@@ -328,6 +328,7 @@ const navMeta: Record<View, { title: string; sub: string; nav?: string; back?: b
   approvers: { title: "Approvers", sub: "Who approves what", nav: "admin", back: true },
   myDecisions: { title: "My decisions", sub: "Monthly summary", nav: "admin", back: true },
   teamLeaves: { title: "Staff leaves", sub: "View & cancel", nav: "admin", back: true },
+  staffRequests: { title: "Staff requests", sub: "View only", nav: "admin", back: true },
   notifications: { title: "Notifications", sub: "Alerts & reminders", nav: "dashboard", back: true },
   profile: { title: "Profile", sub: "My details", nav: "profile" },
   settings: { title: "Settings", sub: "Preferences", nav: "profile", back: true }
@@ -728,6 +729,7 @@ export default function App() {
             {view === "regularizationRequest" && <RegularizationRequest data={myRegularizations} flash={flash} reload={() => open("regularizationRequest")} caps={caps} />}
             {view === "myDecisions" && (caps.can_view_my_decisions ? <MyDecisions flash={flash} /> : <NotPermitted />)}
             {view === "teamLeaves" && (caps.can_cancel_team_leave ? <TeamLeaves flash={flash} /> : <NotPermitted />)}
+            {view === "staffRequests" && (caps.is_attendance_viewer ? <StaffRequests flash={flash} /> : <NotPermitted />)}
             {view === "admin" && (caps.can_view_admin ? <Admin open={open} caps={caps} data={adminData} /> : <NotPermitted />)}
             {view === "face" && (caps.can_view_admin && caps.can_register_face ? <FaceAdmin employees={adminData.employees || []} flash={flash} selectedEmployee={selectedEmployee} onCameraActiveChange={setCameraActive} /> : <NotPermitted />)}
             {view === "selfFace" && (caps.can_self_register_face ? <SelfFace flash={flash} me={session?.employee} onCameraActiveChange={setCameraActive} /> : <NotPermitted />)}
@@ -886,6 +888,7 @@ function MenuDrawer({ open, caps, active, session, openView, onClose, onLogout }
     caps.can_decide_cancellations && { view: "cancellationApproval", label: "Cancellations", icon: "close" },
     caps.can_view_admin && (caps.can_register_face || !caps.is_attendance_viewer) && { view: "employees", label: "Employees", icon: "users" },
     caps.can_view_admin && { view: "history", label: "Attendance calendar", icon: "calendar" },
+    caps.is_attendance_viewer && { view: "staffRequests", label: "Staff requests", icon: "briefcase" },
     caps.can_view_my_decisions && { view: "myDecisions", label: "My decisions", icon: "check" },
     caps.can_cancel_team_leave && { view: "teamLeaves", label: "Staff leaves", icon: "leaf" },
     caps.can_view_approvers && { view: "approvers", label: "Approvers", icon: "check" },
@@ -1000,6 +1003,71 @@ function TeamLeaves({ flash }: any) {
 }
 const DECISION_SECTIONS: [string, string][] = [["leave", "Leave"], ["attendance", "Attendance marked by you"], ["regularization", "Regularization"], ["late_early", "Late / Early"], ["on_duty", "On Duty"]];
 // One month of what this approver decided (leave approved / rejected, attendance he marked, regularization, late-early, on duty).
+// 16 Dec 2026: a supervisor with a view-only staff list sees his staff's Leave / On Duty / Regularization / Late-Early requests:
+// what was asked, the reason, the status, whose approval it waits for and the approver's remark. No actions.
+const STAFF_REQ_KINDS: [string, string][] = [["", "All"], ["leave", "Leave"], ["on_duty", "On Duty"], ["regularization", "Regularization"], ["late_early", "Late / Early"]];
+const STAFF_REQ_STATES: [string, string][] = [["", "All"], ["pending", "Pending"], ["approved", "Approved"], ["rejected", "Rejected"], ["cancelled", "Cancelled"]];
+
+function StaffRequests({ flash }: any) {
+  const [data, setData] = useState<any>(null);
+  const [loading, setLoading] = useState(false);
+  const [kind, setKind] = useState("");
+  const [state, setState] = useState("");
+  const [query, setQuery] = useState("");
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    call(API.getStaffRequests, { days: 60 })
+      .then((r: any) => { if (!cancelled) setData(r); })
+      .catch((error: any) => { if (!cancelled) { setData(null); flash("Staff requests", cleanErrorMessage(error)); } })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, []);
+  const q = query.trim().toLowerCase();
+  const all: any[] = data?.requests || [];
+  const rows = all.filter((r: any) => (!kind || r.kind === kind) && (!state || r.state === state) && (!q || `${r.employee_name} ${r.employee} ${r.designation}`.toLowerCase().includes(q)));
+  const counts = data?.counts || {};
+  const chipRow = (items: [string, string][], cur: string, set: (v: string) => void) => (
+    <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
+      {items.map(([k, l]) => <button key={k || "all"} type="button" className={`btn sm${cur === k ? "" : " ghost"}`} style={{ width: "auto", padding: "0 12px" }} onClick={() => set(k)}>{l}</button>)}
+    </div>
+  );
+  return <>
+    <div className="card">
+      <div className="grid2" style={{ opacity: loading ? 0.55 : 1 }}>
+        <Stat icon="clock" label="Pending" value={counts.pending || 0} />
+        <Stat icon="check" label="Approved" value={counts.approved || 0} />
+        <Stat icon="close" label="Rejected" value={counts.rejected || 0} />
+        <Stat icon="users" label="Staff" value={data?.staff_count || 0} />
+      </div>
+      <div style={{ fontSize: 11.5, color: "var(--faint)", marginTop: 8 }}>Last 60 days + everything still pending. View only.</div>
+    </div>
+    <div className="inp mt"><Ic name="search" /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search name or post" /></div>
+    {chipRow(STAFF_REQ_KINDS, kind, setKind)}
+    {chipRow(STAFF_REQ_STATES, state, setState)}
+    <div className="sec-lab">Requests <span className="num" style={{ color: "var(--faint)" }}>{rows.length}</span></div>
+    {rows.length ? <div className="list card" style={{ padding: "4px 15px", opacity: loading ? 0.55 : 1 }}>
+      {rows.map((r: any) => (
+        <div className="row" key={`${r.kind}-${r.name}`} style={{ alignItems: "flex-start" }}>
+          <div className="mid">
+            <strong>{r.employee_name}</strong>
+            <span>{r.designation ? <>{r.designation} · </> : null}<span>{r.type_label}</span></span>
+            <small style={{ display: "block", fontSize: 12, marginTop: 3 }}>
+              {r.sub ? <><span>{r.sub}</span> · </> : null}{r.from}{r.to ? ` – ${r.to}` : ""}{r.time ? ` · ${r.time}` : ""}{r.days ? <> · <span>{`${r.days} ${r.days === 1 ? "day" : "days"}`}</span></> : null}
+            </small>
+            {r.reason ? <small style={{ display: "block", fontSize: 11.5, color: "var(--muted)", marginTop: 2 }}>{`Reason: ${r.reason}`}</small> : null}
+            {r.decision ? <small style={{ display: "block", fontSize: 11.5, color: "var(--muted)", marginTop: 2 }}>{`Decision: ${r.decision}`}</small> : null}
+            {r.note ? <small style={{ display: "block", fontSize: 11.5, color: "var(--muted)", marginTop: 2 }}>{`Remark: ${r.note}`}</small> : null}
+            {r.pending_with ? <small style={{ display: "block", fontSize: 11.5, color: "var(--pend)", marginTop: 2 }}>{`Waiting for: ${r.pending_with}`}</small> : null}
+            <small style={{ display: "block", fontSize: 10.5, color: "var(--faint)", marginTop: 2 }}>{`Applied on: ${r.applied_on}`}</small>
+          </div>
+          <Chip kind={r.state === "approved" ? "ok" : r.state === "pending" ? "pend" : "err"}>{r.status}</Chip>
+        </div>
+      ))}
+    </div> : <div className="empty"><h3>{loading ? "Loading…" : "No requests"}</h3><p>{loading ? "" : "No requests match."}</p></div>}
+  </>;
+}
+
 function MyDecisions({ flash }: any) {
   const nowIst = istNow();
   const cur = `${nowIst.getFullYear()}-${String(nowIst.getMonth() + 1).padStart(2, "0")}`;
@@ -1589,7 +1657,7 @@ const ACAL_LEGEND: { key: string; label: string }[] = [
 
 // Employee-wise attendance calendar: green = Present, red = Absent, yellow = Half Day (+ leave / holiday / no record).
 // An employee sees their own calendar; a department head (own team) and HR/Admin can pick an employee.
-function AttendanceCalendar({ caps, flash }: any) {
+function AttendanceCalendar({ caps, flash, onEmployee }: any) {
   const nowIst = istNow();
   const curMonth = `${nowIst.getFullYear()}-${String(nowIst.getMonth() + 1).padStart(2, "0")}`;
   const [month, setMonth] = useState(curMonth);
@@ -1617,6 +1685,12 @@ function AttendanceCalendar({ caps, flash }: any) {
     return () => { cancelled = true; };
   }, [month, employee, reloadKey]);
   useEffect(() => { setSelected(""); setPendingAction(""); setRemark(""); }, [month, employee]);
+  // 16 Dec 2026: tell the History screen who is picked (and which month), so the check-in list below shows the same person
+  useEffect(() => {
+    if (!onEmployee) return;
+    const e = employees.find((x: any) => x.name === employee);
+    onEmployee(employee, e ? (e.employee_name || e.label || employee) : employee, month);
+  }, [employee, month, employees.length]);
   const [yy, mm] = month.split("-").map(Number);
   const shiftMonth = (delta: number) => {
     const t = yy * 12 + (mm - 1) + delta;
@@ -1695,15 +1769,33 @@ function AttendanceCalendar({ caps, flash }: any) {
 }
 
 function History({ data, caps, flash }: any) {
-  const checkins = data?.checkins || [];
-  const attendance = data?.attendance || [];
+  // 16 Dec 2026: an employee picked in the calendar -> the check-ins below are HIS (for the calendar's month), not the viewer's own
+  const [who, setWho] = useState<{ id: string; name: string; month: string } | null>(null);
+  const [other, setOther] = useState<any>(null);
+  const onEmployee = (id: string, name: string, month: string) => setWho((cur) => (!id ? null : cur && cur.id === id && cur.month === month && cur.name === name ? cur : { id, name, month }));
+  useEffect(() => {
+    if (!who) { setOther(null); return; }
+    let cancelled = false;
+    setOther(null);
+    const [y, m] = who.month.split("-").map(Number);
+    const last = new Date(y, m, 0).getDate();
+    const todayIso = localToday();
+    const end = `${who.month}-${String(last).padStart(2, "0")}`;
+    call(API.getAttendanceHistory, { employee: who.id, from_date: `${who.month}-01`, to_date: end > todayIso ? todayIso : end })
+      .then((r: any) => { if (!cancelled) setOther(r); })
+      .catch((error: any) => { if (!cancelled) flash("Check-ins", cleanErrorMessage(error)); });
+    return () => { cancelled = true; };
+  }, [who?.id, who?.month]);
+  const shown = who ? (other || {}) : data;
+  const checkins = shown?.checkins || [];
+  const attendance = shown?.attendance || [];
   const present = attendance.filter((a: any) => String(a.status).toLowerCase().includes("present")).length;
-  const calendar = <AttendanceCalendar caps={caps} flash={flash} />;
+  const calendar = <AttendanceCalendar caps={caps} flash={flash} onEmployee={onEmployee} />;
   const attendanceByDate: Record<string, any> = {};
   attendance.forEach((a: any) => { attendanceByDate[String(a.attendance_date)] = a; });
   return <>
     {calendar}
-    <div className="sec-lab">My recent check-ins</div>
+    <div className="sec-lab">{who ? <><span>Recent check-ins</span> <span className="num" style={{ color: "var(--faint)" }} data-no-tr>{who.name}</span></> : "My recent check-ins"}</div>
     <div className="grid2">
       <Stat icon="check" label="Present" value={present || attendance.length || 0} small={attendance.length ? `/${attendance.length}` : ""} />
       <Stat icon="clock" label="Records" value={checkins.length} />
@@ -2403,6 +2495,7 @@ function Admin({ open, caps, data }: any) {
       {caps.can_decide_cancellations && <Mod icon="close" title="Cancellations" sub="Approve/reject cancellation requests" onClick={() => open("cancellationApproval")} />}
       {caps.can_view_admin && (caps.can_register_face || !caps.is_attendance_viewer) && <Mod icon="users" cyan title="Employees" sub="Face / location status" onClick={() => open("employees")} />}
       {caps.can_view_admin && <Mod icon="calendar" title="Attendance calendar" sub="Employee-wise day view" onClick={() => open("history")} />}
+      {caps.is_attendance_viewer && <Mod icon="briefcase" cyan title="Staff requests" sub="Leave, On Duty, regularization, late / early" onClick={() => open("staffRequests")} />}
       {caps.can_view_my_decisions && <Mod icon="check" cyan title="My decisions" sub="Monthly summary of what you approved / marked" onClick={() => open("myDecisions")} />}
       {caps.can_cancel_team_leave && <Mod icon="leaf" title="Staff leaves" sub="See your staff's leave, cancel if needed" onClick={() => open("teamLeaves")} />}
       {caps.can_view_approvers && <Mod icon="check" title="Approvers" sub="MD, HR & Department Heads" onClick={() => open("approvers")} />}

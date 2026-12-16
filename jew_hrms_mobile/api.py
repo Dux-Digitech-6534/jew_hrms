@@ -2879,8 +2879,18 @@ def mark_attendance(type=None, image_data=None, latitude=None, longitude=None, a
 
 
 @frappe.whitelist()
-def get_attendance_history(from_date=None, to_date=None, limit=500):
-	employee = _get_current_employee()
+def get_attendance_history(from_date=None, to_date=None, limit=500, employee=None):
+	# 16 Dec 2026: `employee` = the person picked in the attendance calendar (Dept Head team / HR / view-only staff list), so the
+	# check-in list under the calendar shows THAT person, not the logged-in user
+	own = _get_current_employee() if not employee else _get_employee_for_user()
+	if employee and not (own and own.name == employee):
+		if not frappe.db.exists("Employee", employee):
+			return _fail("Employee not found.", "not_found")
+		if not (_can_view_attendance_of(employee) or employee in _attendance_viewer_ids()):
+			return _fail("You do not have permission to view this employee's attendance.", "permission_denied")
+		employee = frappe.get_doc("Employee", employee)
+	else:
+		employee = own or _get_current_employee()
 	to_date = getdate(to_date or today())
 	# Default to the CURRENT MONTH (1st → today) when no explicit range is given;
 	# the mobile app passes an explicit from/to when the user picks a period.
@@ -2933,6 +2943,91 @@ def get_attendance_history(from_date=None, to_date=None, limit=500):
 	for a in attendance:
 		a["regularization_issue_type"] = issue_by_attendance.get(a.get("name"))
 	return _ok({"checkins": checkins, "attendance": attendance})
+
+
+@frappe.whitelist()
+def get_staff_requests(days=60):
+	"""16 Dec 2026 - 'Staff requests' for a supervisor with a view-only staff list (site_config jew_attendance_viewers): his
+	staff's Leave, On Duty, Regularization (raised by the employee) and Late / Early requests of the last `days` days plus
+	everything still pending - type, dates, reason, status, whose approval it waits for and the approver's remark. View only."""
+	_require_login()
+	ids = sorted(_attendance_viewer_ids())
+	if not ids:
+		return _fail("You do not have permission.", "permission_denied")
+	days = min(max(cint(days) or 60, 1), 180)
+	since = add_days(today(), -days)
+	emps = {e.name: e for e in frappe.get_all("Employee", filters={"name": ["in", ids]}, fields=["name", "employee_name", "designation"])}
+	docs = {}
+
+	def edoc(emp):
+		if emp not in docs:
+			docs[emp] = frappe.get_doc("Employee", emp)
+		return docs[emp]
+
+	def dmy(v):
+		return _fmt_dmy(v) if v else ""
+
+	def norm(text, docstatus=0):
+		t = str(text or "").strip().lower()
+		if cint(docstatus) == 2 or t.startswith(("cancel", "cancelled")):
+			return "Cancelled"
+		if t.startswith("reject"):
+			return "Rejected"
+		if t.startswith("pending") or t in ("", "open", "draft"):
+			return "Pending"
+		return "Approved"
+
+	out = []
+
+	def add(kind, label, r, sub, frm, to, n_days, time_, status, raw, reason, note, doctype):
+		import re as _re
+		e = emps.get(r.employee) or frappe._dict()
+		hm = _re.search(r"(\d{1,2}:\d{2})", str(time_ or ""))
+		time_ = hm.group(1) if hm else ""
+		row = {"kind": kind, "type_label": label, "name": r.name, "employee": r.employee, "employee_name": e.employee_name or r.get("employee_name") or r.employee,
+			"designation": e.designation or "", "sub": sub or "", "from": dmy(frm), "to": dmy(to) if to and str(to) != str(frm) else "",
+			"days": flt(n_days) or None, "time": str(time_ or "")[:5], "status": status, "state": status.lower(), "decision": raw if raw and raw != status else "",
+			"reason": " ".join(str(reason or "").split())[:300], "note": " ".join(str(note or "").split())[:300], "applied_on": dmy(getdate(r.creation)),
+			"sort": str(r.creation), "pending_with": ""}
+		if status == "Pending":
+			row["pending_with"] = _pending_with_text(doctype, r, edoc(r.employee))
+		out.append(row)
+
+	la = frappe.get_meta("Leave Application")
+	lf = ["name", "employee", "employee_name", "leave_type", "from_date", "to_date", "total_leave_days", "half_day", "status", "docstatus", "description", "creation"]
+	lf += [f for f in ("jew_hrms_approval_status", "reject_reason", "dept_head_approval_remarks", "md_approval_remarks", "hr_approval_remarks") if la.has_field(f)]
+	for r in frappe.get_all("Leave Application", filters={"employee": ["in", ids]}, or_filters={"to_date": [">=", since], "docstatus": 0}, fields=lf,
+	                        order_by="creation desc", limit_page_length=500):
+		raw = r.get("jew_hrms_approval_status") or r.status
+		st = "Cancelled" if (cint(r.docstatus) == 2 or str(r.status) == "Cancelled") else norm(raw, r.docstatus)
+		note = r.get("reject_reason") or " · ".join(x for x in (r.get("dept_head_approval_remarks"), r.get("md_approval_remarks"), r.get("hr_approval_remarks")) if x)
+		add("leave", "Leave", r, r.leave_type, r.from_date, r.to_date, r.total_leave_days, None, st, raw, r.description, note, "Leave Application")
+	for r in frappe.get_all("Attendance Request", filters={"employee": ["in", ids]}, or_filters={"to_date": [">=", since], "docstatus": 0},
+	                        fields=["name", "employee", "employee_name", "from_date", "to_date", "half_day", "reason", "explanation", "jew_od_status", "jew_od_remarks", "docstatus", "creation"],
+	                        order_by="creation desc", limit_page_length=300):
+		st = "Approved" if cint(r.docstatus) == 1 else norm(r.jew_od_status, r.docstatus)
+		add("on_duty", "On Duty", r, r.reason or "On Duty", r.from_date, r.to_date, 0.5 if cint(r.half_day) else None, None, st, r.jew_od_status, r.explanation, r.jew_od_remarks, "Attendance Request")
+	try:
+		from jew_hrms_mobile.jew_hrms_mobile.doctype.jew_attendance_regularization.jew_attendance_regularization import SELF_SERVICE_ISSUE_TYPES
+		types = list(SELF_SERVICE_ISSUE_TYPES)
+	except Exception:
+		types = []
+	if types:
+		for r in frappe.get_all("JEW Attendance Regularization", filters={"employee": ["in", ids], "issue_type": ["in", types], "requested_by": ["!=", "Administrator"]},
+		                        or_filters={"attendance_date": [">=", since], "status": "Pending"},
+		                        fields=["name", "employee", "attendance_date", "issue_type", "in_time", "out_time", "status", "remarks", "creation"],
+		                        order_by="creation desc", limit_page_length=300):
+			st = norm(r.status)
+			add("regularization", "Regularization", r, r.issue_type, r.attendance_date, None, None, (r.in_time or r.out_time), st, r.status, r.remarks, "", "JEW Attendance Regularization")
+	for r in frappe.get_all("JEW Late Early Application", filters={"employee": ["in", ids]}, or_filters={"application_date": [">=", since], "status": ["in", ["Pending", "Pending HR"]]},
+	                        fields=["name", "employee", "employee_name", "application_type", "application_date", "expected_time", "reason", "status", "remarks", "creation"],
+	                        order_by="creation desc", limit_page_length=300):
+		add("late_early", "Late / Early", r, r.application_type, r.application_date, None, None, r.expected_time, norm(r.status), r.status, r.reason, r.remarks, "JEW Late Early Application")
+	out.sort(key=lambda x: x["sort"], reverse=True)
+	for x in out:
+		x.pop("sort", None)
+	counts = {k: sum(1 for x in out if x["state"] == k) for k in ("pending", "approved", "rejected", "cancelled")}
+	return _ok({"requests": out, "counts": counts, "staff_count": len(ids), "days": days})
 
 
 _CAL_ATT_STATUS = {"Present": "present", "Work From Home": "present", "Half Day": "half_day", "Absent": "absent", "On Leave": "leave"}
