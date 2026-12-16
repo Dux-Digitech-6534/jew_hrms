@@ -72,12 +72,19 @@ r("mark.shift_work", "mark", "Shift duty (rotating shifts)", "Shift duty: Mark I
   "Normal = office staff: one Mark In and one Mark Out a day, checked against the office shift (late / early). "
   "Shift duty = staff on rotating shifts (e.g. WTP pump / dosing operators): a night shift's Mark Out next morning closes the night's Mark In "
   "and counts for the day the shift started; office timing (late / early) is not checked; the day is Present when the hours of all its shifts "
-  "reach the shift policy's Full Day hours (less the logout grace), Half Day from its Half Day hours, otherwise HR reviews it (Short Hours). "
+  "reach 'Shift duty: Present when the day's duty adds up to' (8 h, no break taken off, less the policy's logout grace), Half Day from the "
+  "policy's Half Day hours, otherwise HR reviews it (Short Hours). "
   "'2 IN/OUT a day' also allows a second Mark In and Mark Out on the same day",
   "select", "Normal (office timing)", source="api.py _shift_pairs / _shift_state / _shift_after_out", options=SHIFT_WORK_OPTIONS)
 r("mark.night_out_hours", "mark", "Shift duty (rotating shifts)", "Night shift: Mark Out allowed up to (hours after Mark In)",
   "Shift duty staff only. A Mark In from the previous day stays open for Mark Out this many hours (1 to 20); after that it is a missed "
   "Mark Out and a new day starts with Mark In", "int", 14, source="api.py _night_out_hours")
+# 16 Dec 2026: WTP NP II pump operators, valvemen and guards - 8 hours of duty any time in the day, in one or two shifts.
+r("mark.shift_full_hours", "mark", "Shift duty (rotating shifts)", "Shift duty: Present when the day's duty adds up to (hours)",
+  "Shift duty staff only. All Mark In -> Mark Out shifts that start in the day are added up (a night shift's Mark Out next morning "
+  "counts for the night it started); no break is taken off. Reaching this many hours (less the shift policy's logout grace) = Present, "
+  "never Half Day or Absent - e.g. 3 h + 5 h in two shifts, or one 8 h night shift. Less = Half Day from the policy's Half Day hours, "
+  "otherwise HR reviews it (Short Hours). 1 to 24", "int", 8, source="api.py _shift_full_hours / _shift_policy_result")
 
 # ---------------- Sunday / holidays ----------------
 r("sun.default", "sunday", "Sunday default Present", "Sunday default Present", "A past Sunday with no record becomes Present", "check", 0, legacy="conf:jew_sunday_default_present", source="site_config jew_sunday_default_present")
@@ -237,4 +244,6 @@ WIRED = {
 	"appr.od_half_leave",
 	# round 17 – Dept Head radius limit on the Locations screen (15 Dec 2026)
 	"mark.hod_max_radius",
+	# round 18 – shift duty: 8 hours in the day = Present, no break taken off (16 Dec 2026)
+	"mark.shift_full_hours",
 }

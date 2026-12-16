@@ -1197,6 +1197,7 @@ def _month_range(date_value=None):
 SHIFT_WORK_NORMAL = "Normal (office timing)"
 SHIFT_WORK_PAIRS = {"Shift duty - 1 IN/OUT a day": 1, "Shift duty - 2 IN/OUT a day": 2}
 SHIFT_NIGHT_OUT_HOURS = 14
+SHIFT_FULL_HOURS = 8   # 16 Dec 2026: Rules Center "mark.shift_full_hours" - hours of duty in the day that make it Present
 
 
 def _shift_pairs(employee):
@@ -1211,6 +1212,15 @@ def _shift_pairs(employee):
 
 def _night_out_hours(employee):
 	return min(max(cint(_hr_rule("mark.night_out_hours", SHIFT_NIGHT_OUT_HOURS, employee)) or SHIFT_NIGHT_OUT_HOURS, 1), 20)
+
+
+def _shift_full_hours(employee):
+	"""Shift duty: hours of duty (all the day's shifts added up) that make the day Present - Rules Center "mark.shift_full_hours"."""
+	try:
+		v = flt(_hr_rule("mark.shift_full_hours", SHIFT_FULL_HOURS, employee))
+	except Exception:
+		v = 0
+	return min(max(v or SHIFT_FULL_HOURS, 1), 24)
 
 
 def _hm_label(minutes):
@@ -1286,12 +1296,13 @@ def _shift_sequence(employee, requested, pairs):
 
 
 def _shift_policy_result(employee, policy, attendance_date):
-	"""Shift duty: no office-timing (late / early) checks. Hours = all sessions that started on the day (the policy break is
-	taken off once); full day = Full Day Minimum Hours less the logout grace; Half Day from Half Day Minimum Hours."""
+	"""Shift duty: no office-timing (late / early) checks. Hours = all sessions that started on the day, added up - no break is
+	taken off, a shift is all duty (16 Dec 2026); full day = Rules Center "mark.shift_full_hours" (8) less the policy's logout
+	grace -> Present, never Half Day / Absent; Half Day from the policy's Half Day Minimum Hours; less -> HR (Short Hours)."""
 	s = _shift_day_summary(employee, attendance_date)
-	hours = round(max(0, s["minutes"] - int(policy.break_minutes or 0)) / 60.0, 2) if s["sessions"] else 0.0
-	full = flt(policy.full_day_minimum_hours or 8)
-	half = flt(policy.half_day_minimum_hours or 4)
+	hours = round(max(0, s["minutes"]) / 60.0, 2) if s["sessions"] else 0.0
+	full = _shift_full_hours(employee)
+	half = min(flt(policy.half_day_minimum_hours or 4), full)
 	full_ok = bool(s["sessions"]) and hours >= full - int(policy.get("attendance_logout_grace_minute") or 0) / 60.0
 	issues = []
 	if s["open_in"] and not s["sessions"]:
