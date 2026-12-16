@@ -173,7 +173,8 @@ function jewPunchAuditBuild(page) {
 	const S = { range: "month", month: curMonth(), from: "", to: "", q: "", dept: "", loc: "", proj: "", type: "", src: "", dev: "", onlyFlag: false, onlyPhoto: false, tab: "mon", kpi: null, anim: true, empView: null, npLogin: true, npHide: false, exChip: "all", exView: "tbl", exEmp: null,
 		rp: "month", rpMonth: curMonth(), rpYear: String(new Date().getFullYear()), rpView: "reg", rpEmp: null, rpChip: "all", lvChip: "all", lvSt: "all", lvW: "", lvDate: "", lcChip: "all", tcChip: "clear", tcEmp: null };
 	// Deep link (DUX portal cards): /desk/punch-audit?tab=rep (Attendance report) or ?tab=lv (Leave & on duty), optional &period=year
-	const TABS = ["mon", "np", "ex", "rep", "lv", "sus", "all", "dev", "emp", "lc", "tc"];
+	const SHOW_EX = false;   // 16 Dec 2026: the Exceptions tab is taken off the page for now - true brings it back
+	const TABS = ["mon", "np", "ex", "rep", "lv", "sus", "all", "dev", "emp", "lc", "tc"].filter((t) => SHOW_EX || t !== "ex");
 	let urlTabSeen = "";
 	function applyUrlTab() {
 		let p; try { p = new URLSearchParams(window.location.search); } catch (e) { return false; }
@@ -760,6 +761,7 @@ function jewPunchAuditBuild(page) {
 		return wrap(bar + meta + body);
 	}
 	function startEx(key) {
+		if (!SHOW_EX) { exLoading = false; return; }   // tab hidden: its data is not read
 		exLoading = true; const args = rangeArgs();
 		callApi("get_exceptions", args).then((r) => {
 			if (key !== JSON.stringify(rangeArgs())) return;
@@ -1305,10 +1307,17 @@ function jewPunchAuditBuild(page) {
 		$$("capnote").style.display = noRange ? "none" : "";
 	}
 	function render() {
+		if (S.tab === "ex" && !SHOW_EX) S.tab = "mon";
 		const list = baseList(); kpiBlock(list); $$("kpis").classList.remove("k4", "k7"); if (S.tab === "np" && !loading && !loadError) npKpiBlock(); else if (S.tab === "ex" && !loading && !loadError && EXD) exKpiBlock();
 		else if (S.tab === "rep" && RPD) rpKpiBlock(); else if (S.tab === "lv" && RPD) lvKpiBlock(); else if (isRp()) { $$("kpis").innerHTML = ""; $$("lead").innerHTML = rpLoading ? "Building the report for " + esc(rpLabel()) + "…" : ""; }
 		else if (S.tab === "lc") { if (LCD && LCD.ready) lcKpiBlock(); else { $$("kpis").innerHTML = ""; $$("lead").innerHTML = lcLoading ? "Reading the live check list…" : ""; } }
 		else if (S.tab === "tc") { if (TCD) tcKpiBlock(); else { $$("kpis").innerHTML = ""; $$("lead").innerHTML = tcLoading ? "Checking punch times…" : ""; } }
+		if (loading && !loadError && !isRp() && S.tab !== "lc" && S.tab !== "tc") {   // new dates loading: cards keep their labels, values wait
+			if (S.tab === "np") npKpiBlock(); else if (S.tab === "ex" && EXD) exKpiBlock();
+			$$("kpis").querySelectorAll(".v").forEach((x) => { x.textContent = "…"; x.className = "v"; });
+			$$("kpis").querySelectorAll(".s").forEach((x) => { x.textContent = "loading"; });
+			$$("lead").innerHTML = '<span class="shim">Reading punch data for the selected dates…</span>';
+		}
 		syncRpControls(); renderEmpModal();
 		const flaggedList = list.filter((p) => p.flagged);
 		let tabList = S.tab === "sus" ? flaggedList.slice().sort((a, b) => b.sev - a.sev) : (S.onlyFlag ? flaggedList : list);
@@ -1317,14 +1326,15 @@ function jewPunchAuditBuild(page) {
 		const flagBar = () => '<div class="xbar">' + FLAG_CHIPS.map((x) => '<button type="button" class="xchip' + ((S.flagChip || "all") === x[0] ? " on" : "") + '" data-flc="' + x[0] + '">' + x[1] + ' <span class="n">' + flaggedList.filter((p) => flHas(p, x[0])).length + '</span></button>').join("") + '</div>';
 		if (S.kpi === "flag") tabList = flaggedList; if (S.kpi === "shared") tabList = list.filter(isShared); if (S.kpi === "drift") tabList = list.filter(isDrift);
 		const devCount = new Set(list.filter((p) => p.dev).map((p) => p.dev)).size, empCount = new Set(list.map((p) => p.employee)).size, npBadge = NPD ? npStats().missing.length : "…", exBadge = EXD ? exBase().filter((e) => e.c.late_punch || e.c.early_punch || e.c.inc || e.c.pend).length : "…";
+		const ld = loading && !loadError, bn = (v) => ld ? "…" : v;   // 16 Dec 2026: the old dates' numbers are not shown while the new ones load
 		$$("tabs").innerHTML =
-			'<button class="tab' + (S.tab === "mon" ? " on" : "") + '" data-t="mon">' + ic("calendar", 14) + 'Employee summary <span class="badge mono">' + empCount + '</span></button>'
-			+ '<button class="tab' + (S.tab === "np" ? " on" : "") + '" data-t="np">' + ic("userx", 14) + 'Not punched <span class="badge mono">' + npBadge + '</span></button>'
-			+ '<button class="tab' + (S.tab === "ex" ? " on" : "") + '" data-t="ex">' + ic("layers", 14) + 'Exceptions <span class="badge mono">' + exBadge + '</span></button>'
-			+ '<button class="tab' + (S.tab === "sus" ? " on" : "") + '" data-t="sus">' + ic("alert", 14) + 'Flagged <span class="badge mono">' + flaggedList.length + '</span></button>'
-			+ '<button class="tab' + (S.tab === "all" ? " on" : "") + '" data-t="all">All punches <span class="badge mono">' + list.length + '</span></button>'
-			+ '<button class="tab' + (S.tab === "dev" ? " on" : "") + '" data-t="dev">' + ic("phone", 14) + 'Devices <span class="badge mono">' + devCount + '</span></button>'
-			+ '<button class="tab' + (S.tab === "emp" ? " on" : "") + '" data-t="emp">' + ic("user", 14) + 'Employees <span class="badge mono">' + empCount + '</span></button>'
+			'<button class="tab' + (S.tab === "mon" ? " on" : "") + '" data-t="mon">' + ic("calendar", 14) + 'Employee summary <span class="badge mono">' + bn(empCount) + '</span></button>'
+			+ '<button class="tab' + (S.tab === "np" ? " on" : "") + '" data-t="np">' + ic("userx", 14) + 'Not punched <span class="badge mono">' + bn(npBadge) + '</span></button>'
+			+ (SHOW_EX ? '<button class="tab' + (S.tab === "ex" ? " on" : "") + '" data-t="ex">' + ic("layers", 14) + 'Exceptions <span class="badge mono">' + bn(exBadge) + '</span></button>' : "")
+			+ '<button class="tab' + (S.tab === "sus" ? " on" : "") + '" data-t="sus">' + ic("alert", 14) + 'Flagged <span class="badge mono">' + bn(flaggedList.length) + '</span></button>'
+			+ '<button class="tab' + (S.tab === "all" ? " on" : "") + '" data-t="all">All punches <span class="badge mono">' + bn(list.length) + '</span></button>'
+			+ '<button class="tab' + (S.tab === "dev" ? " on" : "") + '" data-t="dev">' + ic("phone", 14) + 'Devices <span class="badge mono">' + bn(devCount) + '</span></button>'
+			+ '<button class="tab' + (S.tab === "emp" ? " on" : "") + '" data-t="emp">' + ic("user", 14) + 'Employees <span class="badge mono">' + bn(empCount) + '</span></button>'
 			+ (DATA && DATA.live_check === false ? "" : '<button class="tab' + (S.tab === "lc" ? " on" : "") + '" data-t="lc">' + ic("camera", 14) + 'Live check <span class="badge mono">' + (LCD && LCD.ready ? lcBase().filter((r) => r.live).length : "…") + '</span></button>')
 			+ '<button class="tab' + (S.tab === "tc" ? " on" : "") + '" data-t="tc">' + ic("clock", 14) + 'Time changed <span class="badge mono">' + (TCD ? tcBase().filter((r) => r.level === "clear").length : "…") + '</span></button>'
 			+ '<button class="tab' + (S.tab === "rep" ? " on" : "") + '" data-t="rep">' + ic("report", 14) + 'Monthly attendance report <span class="badge mono">' + (RPD ? rpBase().length : "…") + '</span></button>'
