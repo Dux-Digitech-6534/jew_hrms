@@ -1104,6 +1104,33 @@ def _not_punched_rows(f, t):
 		hol[h[0]].add(getdate(h[1]))
 	company_hl = dict(frappe.db.sql("select name, default_holiday_list from `tabCompany`"))
 
+	# 18 Dec 2026: requests that are not approved yet (leave / On Duty waiting for approval) and Late Coming / Early Going
+	# requests (any state but Cancelled / Rejected). Shown on the row; "Hide leave, duty, requests and holidays" hides
+	# these people too (with an approved half-day leave). They stay in the Not punched count.
+	lpend, odpend, lereq = (defaultdict(set) for _ in range(3))
+	for la in frappe.db.sql(
+		"""select employee, from_date, to_date from `tabLeave Application`
+		where docstatus = 0 and status not in ('Cancelled', 'Rejected') and employee in %(n)s and from_date <= %(t)s and to_date >= %(d0)s""",
+		arg, as_dict=True,
+	):
+		lpend[la.employee] |= set(_days_between(max(getdate(la.from_date), f), min(getdate(la.to_date), t)))
+	for ar in frappe.db.sql(
+		"""select employee, from_date, to_date from `tabAttendance Request`
+		where docstatus = 0 and ifnull(jew_od_status, '') <> 'Rejected' and employee in %(n)s and from_date <= %(t)s and to_date >= %(d0)s"""
+		if frappe.db.has_column("Attendance Request", "jew_od_status") else
+		"""select employee, from_date, to_date from `tabAttendance Request`
+		where docstatus = 0 and employee in %(n)s and from_date <= %(t)s and to_date >= %(d0)s""",
+		arg, as_dict=True,
+	):
+		odpend[ar.employee] |= set(_days_between(max(getdate(ar.from_date), f), min(getdate(ar.to_date), t)))
+	if frappe.db.exists("DocType", "JEW Late Early Application"):
+		for le in frappe.db.sql(
+			"""select employee, application_date from `tabJEW Late Early Application`
+			where status not in ('Cancelled', 'Rejected') and employee in %(n)s and application_date between %(d0)s and %(t)s""",
+			arg, as_dict=True,
+		):
+			lereq[le.employee].add(getdate(le.application_date))
+
 	for e in emps:
 		rem = set(day_set)
 		if e.date_of_joining:
@@ -1118,7 +1145,10 @@ def _not_punched_rows(f, t):
 			"login": 1 if e.user_id else 0, "last": str(ld) if ld else None, "ago": (today_d - ld).days if ld else None,
 			"leave": n_leave, "half": len(lhalf[e.name] & day_set), "od": n_od, "marked": n_marked, "hol": n_hol,
 			"absent": len(absent[e.name] & day_set), "covered": 0 if rem else 1,
+			"lp": len(lpend[e.name] & day_set), "odp": len(odpend[e.name] & day_set), "le": len(lereq[e.name] & day_set),
 		})
+		r = out["employees"][-1]
+		r["req"] = 1 if (r["lp"] or r["odp"] or r["le"] or r["half"]) else 0
 	# face / location / mobile for the WhatsApp button and the tags under the name
 	info = _setup_info([e["id"] for e in out["employees"]])
 	for e in out["employees"]:
@@ -1152,7 +1182,7 @@ def _np_filter(rows, f):
 			continue
 		if cint(f.get("only_login")) and not r["login"]:
 			continue
-		if cint(f.get("hide_covered")) and r["covered"]:
+		if cint(f.get("hide_covered")) and (r["covered"] or r.get("req")):
 			continue
 		out.append(r)
 	return out
@@ -1174,7 +1204,8 @@ def export_not_punched(range=None, from_date=None, to_date=None, filters=None):
 		data.append([
 			r["id"], r["name"], r["dept"], r["desig"], r["company"], "Yes" if r["login"] else "No", r["last"] or "Never punched",
 			r["ago"] if r["ago"] is not None else "", r["leave"] or "", r["od"] or "", r["marked"] or "", r["hol"] or "", r["absent"] or "",
-			"Accounted for (leave / duty / marked / holiday)" if r["covered"] else "No punch",
+			"Accounted for (leave / duty / marked / holiday)" if r["covered"] else
+			("No punch - leave / duty / late request waiting" if r.get("req") else "No punch"),
 		])
 	data, widths, _fz = _add_post_project(data, [14, 26, 20, 22, 22, 10, 14, 12, 10, 12, 14, 12, 14, 36])
 	xlsx = make_xlsx(data, "Not punched", column_widths=widths, header_index=0)

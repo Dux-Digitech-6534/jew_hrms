@@ -566,7 +566,8 @@ function jewPunchAuditBuild(page) {
 		});
 		const pool = S.npLogin ? base.filter((e) => e.login) : base;
 		const missing = pool.filter((e) => !e.covered), covered = pool.filter((e) => e.covered);
-		return { base, pool, missing, covered, shown: S.npHide ? missing : pool };
+		const hiddenReq = S.npHide ? missing.filter((e) => e.req).length : 0;   // 18 Dec 2026: requests waiting are hidden too
+		return { base, pool, missing, covered, hiddenReq, shown: S.npHide ? missing.filter((e) => !e.req) : pool };
 	}
 	function npKpiBlock() {
 		const st = npStats(), b = st.base;
@@ -596,6 +597,9 @@ function jewPunchAuditBuild(page) {
 		if (!e.covered) chips.push(tag("err", today ? "Not punched yet" : "No punch"));
 		if (e.leave) chips.push(tag("pending", "On leave" + nd(e.leave)));
 		if (e.half) chips.push(tag("pending", "Half-day leave"));
+		if (e.lp) chips.push(tag("pending", "Leave applied · waiting" + nd(e.lp)));
+		if (e.odp) chips.push(tag("pending", "On duty requested · waiting" + nd(e.odp)));
+		if (e.le) chips.push(tag("pending", "Late / early request" + nd(e.le)));
 		if (e.od) chips.push(tag("ok", "On duty" + nd(e.od)));
 		if (e.marked) chips.push(tag("ok", "Attendance marked" + nd(e.marked)));
 		if (e.hol && (!multi || e.covered)) chips.push(tag("draft", "Holiday" + nd(e.hol)));
@@ -621,10 +625,10 @@ function jewPunchAuditBuild(page) {
 		const st = npStats();
 		const rows = st.shown.slice().sort((a, b) => (a.covered - b.covered) || ((a.dept ? 0 : 1) - (b.dept ? 0 : 1)) || (a.dept || "").localeCompare(b.dept || "") || a.name.localeCompare(b.name));
 		const bar = '<div class="npbar"><button class="sw' + (S.npLogin ? " on" : "") + '" type="button" data-np="login"><i></i>App users only</button>'
-			+ '<button class="sw' + (S.npHide ? " on" : "") + '" type="button" data-np="hide"><i></i>Hide leave, duty and holidays</button><span class="sp"></span>'
+			+ '<button class="sw' + (S.npHide ? " on" : "") + '" type="button" data-np="hide"><i></i>Hide leave, duty, requests and holidays</button><span class="sp"></span>'
 			+ (npIsToday() ? "" : '<button class="btn sm" type="button" data-np="today">' + ic("clock", 13) + 'Check today</button>') + '</div>';
 		const asOf = NPD.generated_at ? String(NPD.generated_at).slice(11, 16) : "";
-		const meta = '<div class="meta"><span class="a"><b>' + st.missing.length + '</b> not punched' + (st.covered.length ? ' · <b>' + st.covered.length + '</b> accounted for' : "") + '</span><span class="b">'
+		const meta = '<div class="meta"><span class="a"><b>' + st.missing.length + '</b> not punched' + (st.covered.length ? ' · <b>' + st.covered.length + '</b> accounted for' : "") + (st.hiddenReq ? ' · <b>' + st.hiddenReq + '</b> with a leave / duty / late request (hidden)' : "") + '</span><span class="b">'
 			+ (npIsToday() ? "As of " + esc(asOf) + " · people who have not punched yet today" : "People with no punch at all in this period") + '</span></div>';
 		if (!rows.length) return wrap(bar + meta + emptyBody(st.pool.length ? "Nobody is missing" : "No one to show", st.pool.length ? "Everyone here has punched, or is on leave, on duty or on a holiday." : "Try turning off “App users only” or clearing a filter."));
 		return wrap(bar + meta + '<div class="tscroll"><table class="dt np"><thead><tr><th>Employee</th><th>Designation</th><th>Project</th><th>App login</th><th>Last punch</th><th>In this period</th></tr></thead><tbody>' + rows.map(npRow).join("") + '</tbody></table></div>');
