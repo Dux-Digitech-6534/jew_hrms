@@ -2,6 +2,8 @@
 
 Who gets what lives in site_config `jew_project_daily_mail`:
     [{"project": "PROJ-0003", "recipients": ["someone@example.com"]}]
+    18 Dec 2026: several projects in ONE mail and ONE Excel (a Today + Last day sheet per project):
+    [{"projects": ["PROJ-0003", "PROJ-0004"], "recipients": ["someone@example.com"]}]
 The Server Script "JEW Project Daily Attendance Mail" (Scheduler Event, Cron 0 14 * * * = 2:00 PM Asia/Kolkata) calls run_scheduled().
 Statuses come from punch_audit._report(), so the mail matches the Punch audit page (Mark IN/OUT, late, leave, half day, on duty).
 """
@@ -15,14 +17,16 @@ TODAY_ORDER = ["Present", "Not punched yet", "Leave", "Half day", "On duty", "Ho
 DAY_ORDER = ["Present", "Half day", "Absent", "Leave", "On duty", "Holiday", "Week off", "Not tracked yet"]
 
 
-def _day_rows(project, d, is_today):
-	"""One row per employee of `project` for day `d` (everyone the Punch audit report shows for that day)."""
+def _day_rows(project, d, is_today, res=None):
+	"""One row per employee of `project` for day `d` (everyone the Punch audit report shows for that day). `res` = an
+	already built punch_audit._report for that day (several projects in one mail share it)."""
 	from jew_hrms_mobile import punch_audit as pa
 
 	ids = set(frappe.get_all("Employee", filters={"custom_project": project}, pluck="name"))
 	if not ids:
 		return []
-	res = pa._report("month", d, d, str(d))
+	if res is None:
+		res = pa._report("month", d, d, str(d))
 	ds = str(d)
 	rows = []
 	for e in res["employees"]:
@@ -129,16 +133,71 @@ def build(project, on_date=None):
 	return subject, html, xlsx, fname
 
 
+def _sheet_name(title, what, day):
+	bad = '[]:*?/\\'
+	t = "".join(ch for ch in title if ch not in bad).strip()
+	return ("%s %s %s" % (t[:13].strip(), what, formatdate(day, "dd-mm")))[:31]
+
+
+def build_many(projects, on_date=None):
+	"""Several projects in ONE mail: (subject, html, xlsx bytes, file name). The mail has a section per project, the Excel a
+	"Today" and a "Last day" sheet per project. A single project gives the same mail as build()."""
+	from jew_hrms_mobile import punch_audit as pa
+
+	projects = [p for p in (projects or []) if p]
+	if len(projects) == 1:
+		return build(projects[0], on_date)
+	d = getdate(on_date or today())
+	y = add_days(d, -1)
+	res_d, res_y = pa._report("month", d, d, str(d)), pa._report("month", y, y, str(y))
+	at = now_datetime().strftime("%H:%M")
+	titles, parts, sheets = [], [], []
+
+	def sheet(rows, cols):
+		out = [[t for t, _k in cols]]
+		for i, r in enumerate(rows, 1):
+			out.append([i if k == "sn" else r.get(k, "") for _t, k in cols])
+		return out
+
+	for n, project in enumerate(projects, 1):
+		title = frappe.db.get_value("Project", project, "project_name") or project
+		titles.append(title)
+		t_rows, y_rows = _day_rows(project, d, True, res_d), _day_rows(project, y, False, res_y)
+		# counts only in the mail body (a long body is cut by Gmail above ~100 KB); every name is in the Excel
+		parts.append(
+			'<h3 style="margin:18px 0 4px 0;color:#4f46e5;">{n}. {title} ({cnt} staff)</h3>'
+			'<p style="margin:2px 0;">Today, {d} (till {at}): {ts}</p>'
+			'<p style="margin:2px 0;">Last day, {y}: {ys}</p>'.format(
+				n=n, title=escape_html(title), cnt=len(t_rows), d=formatdate(d, "dd-mm-yyyy"), at=at, y=formatdate(y, "dd-mm-yyyy"),
+				ts=_summary(_counts(t_rows, TODAY_ORDER)), ys=_summary(_counts(y_rows, DAY_ORDER))))
+		sheets.append((_sheet_name(title, "Today", d), sheet(t_rows, TODAY_COLS), [6, 14, 28, 22, 16, 10, 10, 40], "A2"))
+		sheets.append((_sheet_name(title, "Last day", y), sheet(y_rows, DAY_COLS), [6, 14, 28, 22, 14, 10, 10, 8, 10, 10, 40], "A2"))
+	names = " + ".join(titles)
+	html = (
+		'<div style="font-family:Arial,sans-serif;color:#101828;">'
+		'<p>Namaste,</p><p><b>{names}</b> attendance report.</p>{parts}'
+		'<p style="margin-top:14px;"><b>Mark In / Mark Out, hours, late / early and notes of every employee are in the attached Excel</b>'
+		'(a Today and a Last day sheet for each project).</p>'
+		'<p style="color:#667085;font-size:12px;">'
+		'Auto mail from JEW HRMS, sent every day at 2:00 PM.<br>Regards,<br>HR</p></div>'
+	).format(names=escape_html(names), parts="".join(parts))
+	subject = "{0} - Daily Attendance {1} & Last Day {2}".format(names, formatdate(d, "dd-mm-yyyy"), formatdate(y, "dd-mm-yyyy"))
+	fname = "{0}_Attendance_{1}.xlsx".format("".join(ch if ch.isalnum() else "_" for ch in "_".join(titles)).strip("_"), formatdate(d, "dd-mm-yyyy"))
+	return subject, html, pa._xlsx_book(sheets), fname
+
+
 def send(project, recipients, on_date=None):
+	"""`project` = one project, or a list of projects that go together in one mail / one Excel (18 Dec 2026)."""
 	from jew_hrms_mobile import api
 
 	recipients = [r.strip() for r in (recipients or []) if r and "@" in r]
 	if not recipients:
 		return None
-	subject, html, xlsx, fname = build(project, on_date)
+	projects = list(project) if isinstance(project, (list, tuple)) else [project]
+	subject, html, xlsx, fname = build_many(projects, on_date)
 	frappe.sendmail(recipients=recipients, subject=subject, message=html, sender=api._hrms_sender_email(),
-	                attachments=[{"fname": fname, "fcontent": xlsx}], reference_doctype="Project", reference_name=project)
-	return {"project": project, "sent_to": recipients, "subject": subject}
+	                attachments=[{"fname": fname, "fcontent": xlsx}], reference_doctype="Project", reference_name=projects[0])
+	return {"project": projects, "sent_to": recipients, "subject": subject}
 
 
 @frappe.whitelist()
@@ -148,9 +207,9 @@ def run_scheduled():
 	out = []
 	for entry in frappe.conf.get(CONF_KEY) or []:
 		try:
-			res = send(entry.get("project"), entry.get("recipients"))
+			res = send(entry.get("projects") or entry.get("project"), entry.get("recipients"))
 			if res:
 				out.append(res)
 		except Exception:
-			frappe.log_error(frappe.get_traceback(), "JEW project daily attendance mail failed ({0})".format(entry.get("project")))
+			frappe.log_error(frappe.get_traceback(), "JEW project daily attendance mail failed ({0})".format(entry.get("projects") or entry.get("project")))
 	return out
