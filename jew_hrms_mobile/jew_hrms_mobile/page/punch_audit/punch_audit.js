@@ -565,9 +565,12 @@ function jewPunchAuditBuild(page) {
 			return true;
 		});
 		const pool = S.npLogin ? base.filter((e) => e.login) : base;
-		const missing = pool.filter((e) => !e.covered), covered = pool.filter((e) => e.covered);
-		const hiddenReq = S.npHide ? missing.filter((e) => e.req).length : 0;   // 18 Dec 2026: requests waiting are hidden too
-		return { base, pool, missing, covered, hiddenReq, shown: S.npHide ? missing.filter((e) => !e.req) : pool };
+		const allMissing = pool.filter((e) => !e.covered), covered = pool.filter((e) => e.covered);
+		// 18 Dec 2026: with "Hide leave, duty, requests and holidays" on, people with a leave / duty / late request waiting leave
+		// the list AND the Not punched counts (tab badge, card, summary line); Total employees still counts them
+		const hiddenReq = S.npHide ? allMissing.filter((e) => e.req).length : 0;
+		const missing = S.npHide ? allMissing.filter((e) => !e.req) : allMissing;
+		return { base, pool, missing, covered, hiddenReq, shown: S.npHide ? missing : pool };
 	}
 	function npKpiBlock() {
 		const st = npStats(), b = st.base;
@@ -588,7 +591,7 @@ function jewPunchAuditBuild(page) {
 		$$("kpis").innerHTML = K.map((x) => '<div class="card kpi"><span class="lbl">' + x.l + '</span><span class="v ' + x.c + '">' + x.v + '</span><span class="s">' + x.s + '</span></div>').join("");
 		const n = st.missing.length, cv = st.covered.length;
 		$$("lead").innerHTML = NPD
-			? '<span class="num">' + n + '</span> ' + (S.npLogin ? (n === 1 ? "app user has" : "app users have") : (n === 1 ? "employee has" : "employees have")) + ' no punch ' + npWhen() + '.' + (cv ? ' <span class="num">' + cv + '</span> more ' + (cv === 1 ? "is" : "are") + ' on leave, on duty, marked by HR or on a holiday.' : "") + ' The filters that produced this are shown below.'
+			? '<span class="num">' + n + '</span> ' + (S.npLogin ? (n === 1 ? "app user has" : "app users have") : (n === 1 ? "employee has" : "employees have")) + ' no punch ' + npWhen() + '.' + (cv ? ' <span class="num">' + cv + '</span> more ' + (cv === 1 ? "is" : "are") + ' on leave, on duty, marked by HR or on a holiday.' : "") + (st.hiddenReq ? ' <span class="num">' + st.hiddenReq + '</span> more ' + (st.hiddenReq === 1 ? "has" : "have") + ' a leave / duty / late request waiting (hidden).' : "") + ' The filters that produced this are shown below.'
 			: "The not-punched list could not be loaded.";
 	}
 	function npRow(e) {
