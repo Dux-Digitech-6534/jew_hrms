@@ -67,7 +67,37 @@ function jewPunchAuditBuild(page) {
 		+ ".wf textarea:focus,.wf .in:focus-within{border-color:var(--iris)}"
 		+ ".wf .chk{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--text-secondary);cursor:pointer}.wf .chk input{width:15px;height:15px;accent-color:#25D366}"
 		+ ".mf{display:flex;justify-content:flex-end;gap:8px;padding:12px 18px;border-top:1px solid var(--border-subtle);flex-wrap:wrap}"
-		+ "@media(max-width:820px){.mdl{padding:0}.mdl .box,.mdl.sm .box{width:100%;min-height:100%;border-radius:0}}";
+		+ "@media(max-width:820px){.mdl{padding:0}.mdl .box,.mdl.sm .box{width:100%;min-height:100%;border-radius:0}}"
+		// 23 Dec 2026: the attendance report uses the whole screen and never scrolls sideways. The layout follows the width of the
+		// report itself (container query): wide = one table row per employee; laptop = name + totals above, the days below in one
+		// line; phone / small window = a card per employee with the days wrapping.
+		+ ".wrap.wide{max-width:2600px}"
+		+ ".tscroll.fit{container-type:inline-size;container-name:rpfit}"
+		+ ".fit .rgrid{table-layout:fixed}.fit .rgrid th,.fit .rgrid td{padding:5px 1px}.fit .rgrid th{white-space:normal;letter-spacing:0}"
+		+ ".fit .rgrid th.nm{width:clamp(180px,15cqw,340px)}.fit .rgrid th.tt{width:clamp(21px,1.8cqw,38px)}.fit .rgrid th.hh{width:clamp(54px,4.2cqw,88px)}.fit .rgrid th.yt{width:clamp(56px,6cqw,110px)}"
+		+ ".fit .rgrid td.nm,.fit .rgrid th.nm{min-width:0;white-space:normal;padding:6px 8px 6px 12px}"
+		+ ".fit .rgrid td.tt{padding:8px 1px}.fit .rgrid th.hh,.fit .rgrid td.hh{padding-right:6px}"
+		+ ".fit .emp b{line-height:1.3;overflow-wrap:anywhere}.fit .emp .nmw>div>span:not(.stb){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;line-height:1.4;overflow-wrap:anywhere}"
+		+ ".fit .rgrid .rio{font-size:clamp(9px,.66cqw,12.5px)}.fit .rgrid .xc{min-width:0;padding:0;width:min(100%,clamp(22px,1.6cqw,32px))}"
+		+ ".hh b{font-family:var(--font-mono);font-variant-numeric:tabular-nums;font-weight:600;color:var(--iris);white-space:nowrap}.rgrid td.hh{padding-top:8px}.rgrid td.hh b{font-size:clamp(11px,.8cqw,14px)}"
+		+ ".fit .rpm span{white-space:normal}.fit .rgrid thead th,.fit .sumt thead th{position:sticky;top:0;z-index:2}.fit .rgrid thead th{background:var(--surface-1)}.fit .rgrid thead th.nm{z-index:3}"
+		+ ".fit table.sumt{min-width:0}.fit .sumt th{white-space:normal;vertical-align:bottom}.fit .sumt td.emp{min-width:0!important;width:24%;white-space:normal}"
+		+ "@container rpfit (max-width:1399px){.rgrid .rio{font-family:var(--font-ui);font-variant-numeric:tabular-nums;letter-spacing:-.01em}.sumt th,.sumt td{padding-left:6px;padding-right:6px}}"
+		+ "@container rpfit (max-width:1179px){"
+		+ ".rgrid.dm,.rgrid.dm tbody{display:block}.rgrid.dm thead{display:block;position:sticky;top:0;z-index:4;background:var(--surface-1)}"
+		+ ".rgrid.dm tr{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));align-items:start;padding:4px 6px;border-bottom:1px solid var(--border-subtle)}"
+		+ ".rgrid.dm th,.rgrid.dm td{display:block;position:static!important;border:0!important}.rgrid.dm th{background:transparent!important}.rgrid.dm tbody tr:hover{background:var(--row-hover)}.rgrid.dm tbody td.nm{background:transparent}"
+		+ ".rgrid.dm .nm{grid-row:1;grid-column:1/-14}.rgrid.dm .tt{grid-row:1;grid-column:span 2}.rgrid.dm .hh{grid-row:1;grid-column:span 3}.rgrid.dm .d{grid-row:2}"
+		+ ".rgrid.dm .rio{font-size:clamp(9.5px,1cqw,11px)}.rgrid.dm .xc{width:min(100%,26px)}}"
+		+ "@container rpfit (max-width:899px){.rgrid,.rgrid tbody,.sumt,.sumt tbody{display:block}.rgrid.dm thead,.rgrid thead,.sumt thead{display:none}"
+		+ ".rgrid.dm tr,.rgrid tr{display:grid;grid-template-columns:repeat(auto-fill,minmax(42px,1fr));row-gap:6px;padding:10px 8px;border-bottom:1px solid var(--border-subtle)}.rgrid.yr tr{grid-template-columns:repeat(auto-fill,minmax(64px,1fr))}"
+		+ ".rgrid td{display:block;position:static!important;border:0!important}.rgrid td.nm{background:transparent}"
+		+ ".rgrid.dm .nm,.rgrid .nm{grid-row:auto;grid-column:1/-1;order:-3}.rgrid.dm .d{grid-row:auto}"
+		+ ".rgrid.dm .tt,.rgrid .yt{grid-row:auto;grid-column:auto;order:-2}.rgrid.dm .hh{grid-row:auto;grid-column:6/-1;order:-2}.rgrid.yr .hh{grid-column:2/-1;order:-2}"
+		+ ".rgrid .rio{font-size:10.5px!important}"
+		+ ".fit [data-lb]::before,[data-lb]::before{content:attr(data-lb);display:block;font-family:var(--font-ui);font-size:10px;font-weight:400;line-height:1.5;color:var(--text-muted);white-space:nowrap}[data-lb].sun::before{color:var(--err)}"
+		+ ".sumt tr{display:grid;grid-template-columns:repeat(auto-fill,minmax(82px,1fr));gap:8px 4px;padding:12px 10px;border-bottom:1px solid var(--border-subtle)}.sumt td{display:block;border:0!important;padding:0 4px!important}.fit .sumt td.emp{grid-column:1/-1;width:auto!important}}"
+		+ "@media(max-width:820px){.tscroll.fit{--dux-list-max-h:none}}";
 
 	// ---- shell: hide Frappe's own page header, mount the Shadow DOM host
 	try { page.wrapper.find(".page-head").hide(); } catch (e) { /* ignore */ }
@@ -830,6 +860,7 @@ function jewPunchAuditBuild(page) {
 		if (x.od) b.push(x.od);
 		if (x.nr) b.push("No punch, no leave, no on duty");
 		if (x.i) b.push("IN without OUT");
+		if (x.nx) b.push("Mark OUT " + x.nx + " next morning");
 		if (x.lp) b.push("Leave applied (" + x.lp + ") · pending");
 		if (x.odp) b.push("On duty requested · pending");
 		return b;
@@ -855,50 +886,55 @@ function jewPunchAuditBuild(page) {
 	const rpWrap = (pills, body) => '<div class="card accent' + (S.anim ? " turn" : "") + '"><div class="fbar"><div class="hd">' + ic("filter", 13) + 'Showing results for</div><div class="pills">' + pills + '</div></div>' + body + '</div>';
 	const rpWaiting = (what) => '<div class="card accent turn"><div class="empty"><img class="mascot" src="' + MASCOT + '" alt=""><h3>' + (rpLoading ? '<span class="shim">Building the ' + what + '…</span>' : "Could not load the " + what) + '</h3><p>'
 		+ (rpLoading ? "Collecting mark in / out, leave, half day and on duty for " + esc(rpLabel()) + "." : "You may not have access to this report, or the server is busy. Press Refresh to try again.") + '</p></div></div>';
+	// total working hours of one employee (Mark IN to Mark OUT, all days added up)
+	const rpHours = (c) => '<td class="hh" data-lb="Total hours" title="' + esc(c.mins ? "Total working hours " + hrs(c.mins) + " · " + c.md + (c.md === 1 ? " day" : " days") + " with Mark IN and Mark OUT · average " + hrs(Math.round(c.mins / c.md)) + " a day" : "No day with both Mark IN and Mark OUT") + '">' + (c.mins ? '<b>' + hrs(c.mins) + '</b>' : '<span class="sub">—</span>') + '</td>';
+	const RP_TT = [["p", "P", "Present"], ["hd", "HD", "Half day"], ["l", "L", "Leave"], ["od", "OD", "On duty"], ["a", "A", "Absent / no record"]];
 	function rpRegister(list) {
-		const days = RPD.days, td = todayStr();
-		const head = '<tr><th class="nm">Employee</th>' + days.map((d) => { const dt = parseD(d); return '<th class="' + (dt.getDay() === 0 ? "sun" : "") + '" title="' + esc(DOW[dt.getDay()] + " " + fmtDs(dt)) + '">' + dt.getDate() + '<br>' + DOW[dt.getDay()].slice(0, 2) + '</th>'; }).join("")
-			+ '<th>P</th><th>HD</th><th>L</th><th>OD</th><th>A</th></tr>';
+		const days = RPD.days, td = todayStr(), D = days.map((d) => { const dt = parseD(d), w = DOW[dt.getDay()]; return { d: d, n: dt.getDate(), w: w.slice(0, 2), sun: dt.getDay() === 0 ? " sun" : "", t: w + " " + fmtDs(dt) }; });
+		const head = '<tr><th class="nm">Employee</th>' + D.map((x) => '<th class="d' + x.sun + '" title="' + esc(x.t) + '">' + x.n + '<br>' + x.w + '</th>').join("")
+			+ RP_TT.map((x) => '<th class="tt" title="' + x[2] + '">' + x[1] + '</th>').join("") + '<th class="hh" title="Total working hours, hours:minutes">Total<br>hours</th></tr>';
 		const rows = list.map((e) => {
 			const cells = RPD.cells[e.id] || {}, c = e.c;
 			return '<tr data-rp="emp:' + esc(e.id) + '" tabindex="0"><td class="nm emp">' + nameBlock(e) + '</td>'
-				+ days.map((d) => {
-					const x = cells[d]; if (!x || (!x.s && !x.in)) return '<td></td>';
-					return '<td title="' + esc(rpTip(d, x)) + '">' + rpChip(x.s, x) + (x.in || x.out ? '<span class="rio">' + (x.in || "—") + '</span><span class="rio' + (x.i ? " miss" : "") + '">' + (x.out || (d === td ? "…" : "—")) + '</span>' : "") + '</td>';
+				+ D.map((y) => {
+					const d = y.d, x = cells[d], at = '<td class="d' + y.sun + '" data-lb="' + y.n + " " + y.w + '"'; if (!x || (!x.s && !x.in)) return at + '></td>';
+					return at + ' title="' + esc(rpTip(d, x)) + '">' + rpChip(x.s, x) + (x.in || x.out ? '<span class="rio">' + (x.in || "—") + '</span><span class="rio' + (x.i ? " miss" : "") + '">' + (x.out || (d === td ? "…" : "—")) + '</span>' : "") + '</td>';
 				}).join("")
-				+ '<td class="tt">' + c.p + '</td><td class="tt">' + c.hd + '</td><td class="tt">' + nfx(c.l) + '</td><td class="tt">' + c.od + '</td><td class="tt">' + c.a + '</td></tr>';
+				+ RP_TT.map((x) => '<td class="tt" data-lb="' + x[1] + '">' + nfx(c[x[0]]) + '</td>').join("") + rpHours(c) + '</tr>';
 		}).join("");
 		const leg = '<div class="xleg">' + [["P", "Present"], ["HD", "Half day"], ["L", "Leave"], ["OD", "On duty"], ["A", "Absent / no record"], ["H", "Holiday"], ["WO", "Week off"]].map((x) => '<span>' + rpChip(x[0]) + ' ' + x[1] + '</span>').join("")
-			+ '<span>Under each box: Mark IN, then Mark OUT · red dot = late</span></div>';
-		return '<div class="tscroll"><table class="rgrid"><thead>' + head + '</thead><tbody>' + rows + '</tbody></table></div>' + leg;
+			+ '<span>Under each box: Mark IN, then Mark OUT · red dot = late</span><span>Total hours = Mark IN to Mark OUT of every day added up (hours:minutes) · a day without Mark OUT adds nothing</span></div>';
+		return '<div class="tscroll fit"><table class="rgrid dm" style="--n:' + days.length + '"><thead>' + head + '</thead><tbody>' + rows + '</tbody></table></div>' + leg;
 	}
 	function rpYearGrid(list) {
 		const ms = RPD.months, cur = RPD.today.slice(0, 7);
 		const sub = (c) => [c.l ? "L " + nfx(c.l) : "", c.a ? "A " + c.a : ""].filter(Boolean).join(" · ");
-		const head = '<tr><th class="nm">Employee</th>' + ms.map((m) => '<th>' + MON[+m.slice(5, 7) - 1] + '</th>').join("") + '<th>Total</th></tr>';
+		const head = '<tr><th class="nm">Employee</th>' + ms.map((m) => '<th>' + MON[+m.slice(5, 7) - 1] + '</th>').join("") + '<th class="yt">Total</th><th class="hh" title="Total working hours, hours:minutes">Total<br>hours</th></tr>';
 		const rows = list.map((e) => {
 			const mo = RPD.mo[e.id] || {};
 			return '<tr data-rp="emp:' + esc(e.id) + '" tabindex="0"><td class="nm emp">' + nameBlock(e) + '</td>'
 				+ ms.map((m) => {
-					const c = mo[m]; if (!c || m > cur || !(c.p || c.hd || c.od || c.l || c.a)) return '<td></td>';
-					return '<td title="' + esc(monthLabel(m) + " · Present " + c.p + " · Half day " + c.hd + " · On duty " + c.od + " · Leave " + nfx(c.l) + " · Absent " + c.a + " · Late " + c.late) + '"><div class="rpm"><b>' + nfx(pdays(c)) + '</b>' + (sub(c) ? '<span>' + sub(c) + '</span>' : "") + '</div></td>';
+					const c = mo[m], lb = '<td data-lb="' + MON[+m.slice(5, 7) - 1] + '"'; if (!c || m > cur || !(c.p || c.hd || c.od || c.l || c.a)) return lb + '></td>';
+					return lb + ' title="' + esc(monthLabel(m) + " · Present " + c.p + " · Half day " + c.hd + " · On duty " + c.od + " · Leave " + nfx(c.l) + " · Absent " + c.a + " · Late " + c.late + (c.mins ? " · Hours " + hrs(c.mins) : "")) + '"><div class="rpm"><b>' + nfx(pdays(c)) + '</b>' + (sub(c) ? '<span>' + sub(c) + '</span>' : "") + '</div></td>';
 				}).join("")
-				+ '<td><div class="rpm"><b>' + nfx(pdays(e.c)) + '</b><span>' + sub(e.c) + '</span></div></td></tr>';
+				+ '<td class="yt" data-lb="Total"><div class="rpm"><b>' + nfx(pdays(e.c)) + '</b><span>' + sub(e.c) + '</span></div></td>' + rpHours(e.c) + '</tr>';
 		}).join("");
-		return '<div class="tscroll"><table class="rgrid"><thead>' + head + '</thead><tbody>' + rows + '</tbody></table></div>'
-			+ '<div class="xleg"><span>Big number = present days (Present + On duty + ½ Half day)</span><span>L = leave days · A = absent days</span><span>Select an employee for the month-by-month detail</span></div>';
+		return '<div class="tscroll fit"><table class="rgrid yr"><thead>' + head + '</thead><tbody>' + rows + '</tbody></table></div>'
+			+ '<div class="xleg"><span>Big number = present days (Present + On duty + ½ Half day)</span><span>L = leave days · A = absent days</span><span>Total hours = Mark IN to Mark OUT of every day added up (hours:minutes)</span><span>Select an employee for the month-by-month detail</span></div>';
 	}
 	function rpSummary(list) {
 		const T = { p: 0, hd: 0, od: 0, l: 0, a: 0, off: 0, late: 0, early: 0, mins: 0 };
 		const n = (v, col) => v ? '<span class="num"' + (col ? ' style="color:var(--' + col + ')"' : "") + '>' + nfx(v) + '</span>' : '<span class="sub">—</span>';
+		const H = ["Present", "Half day", "On duty", "Leave", "Absent", "Holiday / off", "Present days", "Late", "Early", "Total hours", "Avg / day"];
+		const lab = (tr) => { let i = 0; return tr.replace(/<td>/g, () => '<td data-lb="' + H[i++] + '">'); };   // labels for the small-screen cards
 		const rows = list.map((e) => {
 			const c = e.c; Object.keys(T).forEach((k) => { T[k] += c[k] || 0; });
-			return '<tr data-rp="emp:' + esc(e.id) + '" tabindex="0">' + rpEmpCell(e) + '<td>' + n(c.p) + '</td><td>' + n(c.hd, "pending") + '</td><td>' + n(c.od) + '</td><td>' + n(c.l) + '</td><td>' + n(c.a, "err") + '</td><td>' + n(c.off) + '</td>'
-				+ '<td><b class="num">' + nfx(pdays(c)) + '</b></td><td>' + n(c.late, "err") + '</td><td>' + n(c.early, "pending") + '</td><td><span class="dtm">' + (hrs(c.mins) || "—") + '</span></td><td><span class="dtm">' + (c.md ? hrs(Math.round(c.mins / c.md)) : "—") + '</span></td></tr>';
+			return '<tr data-rp="emp:' + esc(e.id) + '" tabindex="0">' + rpEmpCell(e) + lab('<td>' + n(c.p) + '</td><td>' + n(c.hd, "pending") + '</td><td>' + n(c.od) + '</td><td>' + n(c.l) + '</td><td>' + n(c.a, "err") + '</td><td>' + n(c.off) + '</td>'
+				+ '<td><b class="num">' + nfx(pdays(c)) + '</b></td><td>' + n(c.late, "err") + '</td><td>' + n(c.early, "pending") + '</td><td><span class="dtm">' + (hrs(c.mins) || "—") + '</span></td><td><span class="dtm">' + (c.md ? hrs(Math.round(c.mins / c.md)) : "—") + '</span></td>') + '</tr>';
 		}).join("");
-		const tot = '<tr class="tot"><td><b>Total</b><span class="sub"> · ' + list.length + (list.length === 1 ? " employee" : " employees") + '</span></td><td>' + n(T.p) + '</td><td>' + n(T.hd) + '</td><td>' + n(T.od) + '</td><td>' + n(T.l) + '</td><td>' + n(T.a) + '</td><td>' + n(T.off) + '</td>'
-			+ '<td><b class="num">' + nfx(T.p + T.od + T.hd / 2) + '</b></td><td>' + n(T.late) + '</td><td>' + n(T.early) + '</td><td><span class="dtm">' + (hrs(T.mins) || "—") + '</span></td><td></td></tr>';
-		return '<div class="tscroll"><table class="dt xt"><thead><tr><th>Employee</th><th>Present</th><th>Half day</th><th>On duty</th><th>Leave</th><th>Absent</th><th>Holiday / off</th><th>Present days</th><th>Late</th><th>Early</th><th>Total hours</th><th>Avg / day</th></tr></thead><tbody>' + rows + tot + '</tbody></table></div>'
+		const tot = '<tr class="tot"><td class="emp"><b>Total</b><span class="sub"> · ' + list.length + (list.length === 1 ? " employee" : " employees") + '</span></td>' + lab('<td>' + n(T.p) + '</td><td>' + n(T.hd) + '</td><td>' + n(T.od) + '</td><td>' + n(T.l) + '</td><td>' + n(T.a) + '</td><td>' + n(T.off) + '</td>'
+			+ '<td><b class="num">' + nfx(T.p + T.od + T.hd / 2) + '</b></td><td>' + n(T.late) + '</td><td>' + n(T.early) + '</td><td><span class="dtm">' + (hrs(T.mins) || "—") + '</span></td><td></td>') + '</tr>';
+		return '<div class="tscroll fit"><table class="dt xt sumt"><thead><tr><th style="width:24%">Employee</th>' + H.map((x) => '<th>' + x + '</th>').join("") + '</tr></thead><tbody>' + rows + tot + '</tbody></table></div>'
 			+ '<div class="xleg"><span>Present days = Present + On duty + ½ Half day</span><span>Absent includes past days with no punch, no leave and no on duty</span><span>Days before an employee’s first punch or attendance are not counted</span><span>Days are counted up to today</span></div>';
 	}
 	const rpEmpCell = (e) => '<td class="emp" style="min-width:250px">' + nameBlock(e) + '</td>';
@@ -1310,6 +1346,7 @@ function jewPunchAuditBuild(page) {
 	}
 	function syncRpControls() {
 		const rp = isRp(), noRange = rp || S.tab === "lc";
+		root.querySelector(".wrap").classList.toggle("wide", S.tab === "rep");   // the attendance report uses the whole screen
 		["rangeSeg", "monBox", "dates", "photoToggle", "flagToggle"].forEach((id) => { $$(id).style.display = noRange ? "none" : ""; });
 		qa(".fld.pa-only").forEach((el) => { el.style.display = noRange ? "none" : ""; });
 		const lv = S.tab === "lv", oneDay = lv && !!S.lvW;

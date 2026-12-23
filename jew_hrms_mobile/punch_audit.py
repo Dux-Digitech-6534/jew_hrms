@@ -1580,6 +1580,38 @@ def _leave_state(la):
 	return None, None
 
 
+def _shift_minutes(ids, f, t):
+	"""Shift duty (Rules Center "mark.shift_work"): hours of the day = every Mark In -> Mark Out that STARTED on the day, added up; a
+	night shift's Mark Out next morning closes the night's Mark In (same rule as api._shift_day_summary, one query for everyone).
+	-> (shift-duty employees, {(employee, day): (minutes, "HH:MM" of a Mark Out that fell on the next morning)})"""
+	from datetime import timedelta
+
+	api = _api()
+	win = {e: timedelta(hours=api._night_out_hours(e)) for e in ids if api._shift_pairs(e)}
+	if not win:
+		return set(), {}
+	days, cur, emp = defaultdict(list), None, None
+	for r in frappe.db.sql("""select employee, log_type, time from `tabEmployee Checkin`
+	                          where employee in %(e)s and time >= %(f)s and time < %(t)s order by employee, time""",
+	                       {"e": tuple(win), "f": "%s 00:00:00" % f, "t": "%s 00:00:00" % add_days(t, 2)}, as_dict=True):
+		if r.employee != emp:
+			emp, cur = r.employee, None
+		tm = get_datetime(r.time).replace(second=0, microsecond=0)
+		if r.log_type == "IN":
+			cur = [tm, None]
+			if tm.date() <= t:
+				days[(emp, str(tm.date()))].append(cur)
+		elif cur and (tm.date() == cur[0].date() or (cur[1] is None and tm - cur[0] <= win[emp])):
+			cur[1] = tm
+	out = {}
+	for key, ses in days.items():
+		done = [s for s in ses if s[1]]
+		if done:
+			last = done[-1][1]
+			out[key] = (sum(int((b - a).total_seconds() // 60) for a, b in done), _hhmm(last) if str(last.date()) != key[1] else "")
+	return set(win), out
+
+
 def _report(period, f, t, label):
 	"""Everything both report tabs need for [f, t]: employees with totals, day cells (month) or month totals (year), and
 	the leave / half day / on duty entries."""
@@ -1682,6 +1714,7 @@ def _report(period, f, t, label):
 		   from `tabEmployee`
 		   where status = 'Active'"""   # 16 Dec 2026: Active only (was: also employees who left in the period / had data)
 		+ (" and name in %(sc)s" if sc is not None else "") + " order by employee_name", arg, as_dict=True)
+	shift_emps, shift_min = _shift_minutes([e.name for e in emps if e.name in has_data], f, t)
 
 	pols = {}
 
@@ -1728,6 +1761,13 @@ def _report(period, f, t, label):
 					c["out"] = _hhmm(p.lout)
 				if p.fin and p.lout and get_datetime(p.lout) > get_datetime(p.fin):
 					c["m"] = int((get_datetime(p.lout) - get_datetime(p.fin)).total_seconds() // 60)
+				if e.name in shift_emps:   # shift duty: all the day's shifts added up, a night shift counts for the day it started
+					c.pop("m", None)
+					sm = shift_min.get(key)
+					if sm:
+						c["m"] = sm[0]
+						if sm[1]:
+							c["nx"] = sm[1]
 				# no late / early on a holiday or week off the employee chose to work
 				if start and p.rin and not off:
 					mins = (get_datetime(p.rin) - datetime.combine(d, start)).total_seconds() / 60.0
@@ -1737,7 +1777,7 @@ def _report(period, f, t, label):
 					mins = (datetime.combine(d, end) - get_datetime(p.rout)).total_seconds() / 60.0
 					if mins > grace_out:
 						c["early"] = int(mins)
-				if p.fin and not p.lout and d < today_d:
+				if p.fin and not p.lout and d < today_d and not c.get("nx"):
 					c["i"] = 1
 			a = att.get(key)
 			astat = a.status if a else None
@@ -1938,6 +1978,8 @@ def _cell_note(c):
 		bits.append("No punch / no leave / no on duty")
 	if c.get("i"):
 		bits.append("IN without OUT")
+	if c.get("nx"):
+		bits.append("Mark OUT %s next morning" % c["nx"])
 	if c.get("lp"):
 		bits.append("Leave applied (%s) - pending" % c["lp"])
 	if c.get("odp"):
@@ -2044,7 +2086,7 @@ def export_attendance_report(period=None, month=None, year=None, view=None, filt
 	elif per == "month":
 		summary = [RP_SUM_HEAD] + [_sum_row(e, e["c"]) for e in emps]
 		inout = [["Date", "Day", "Employee ID", "Employee", "Department", "Status", "Mark IN", "Mark OUT", "Hours", "Late (min)", "Early going (min)", "Remarks"]]
-		grid_head = ["Employee ID", "Employee", "Department"] + [getdate(d).strftime("%d %a") for d in res["days"]] + ["P", "HD", "OD", "Leave", "A", "Off", "Present days"]
+		grid_head = ["Employee ID", "Employee", "Department"] + [getdate(d).strftime("%d %a") for d in res["days"]] + ["P", "HD", "OD", "Leave", "A", "Off", "Present days", "Total hours"]
 		grid = [grid_head]
 		for e in emps:
 			cells = res["cells"].get(e["id"], {})
@@ -2061,10 +2103,10 @@ def export_attendance_report(period=None, month=None, year=None, view=None, filt
 				inout.append([dd, dd.strftime("%a"), e["id"], e["name"], e["dept"], RP_CODES.get(c.get("s"), ""), c.get("in") or "", c.get("out") or "",
 				              _hrs(c.get("m")), c.get("late") or "", c.get("early") or "", _cell_note(c)])
 			ct = e["c"]
-			grid.append(line + [ct["p"], ct["hd"], ct["od"], ct["l"], ct["a"], ct["off"], _pdays(ct)])
+			grid.append(line + [ct["p"], ct["hd"], ct["od"], ct["l"], ct["a"], ct["off"], _pdays(ct), _hrs(ct["mins"])])
 		sheets = [("Summary", summary, RP_SUM_W, "C2"),
 		          ("Mark In-Out", inout, [12, 6, 14, 28, 20, 10, 9, 9, 7, 9, 11, 46], "E2"),
-		          ("Register", grid, [14, 28, 20] + [15] * len(res["days"]) + [6, 6, 6, 7, 6, 6, 10], "D2"),
+		          ("Register", grid, [14, 28, 20] + [15] * len(res["days"]) + [6, 6, 6, 7, 6, 6, 10, 10], "D2"),
 		          lv_sheet]
 		name = "Attendance report %s" % label
 	else:
