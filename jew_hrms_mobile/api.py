@@ -1508,6 +1508,8 @@ def _attendance_status_payload(employee):
 		"live_scan": _live_scan_for(employee.name),
 		# 7 Dec 2026 trial: the app's "smart blink" scan for the employees listed in site_config (see liveness_active.smart_for)
 		"live_scan_smart": _live_scan_smart_for(employee.name),
+		# 24 Dec 2026: the app offers the phone's back camera (Rules Center, per employee)
+		"back_camera": bool(cint(_hr_rule("mark.back_camera", 0, employee.name))),
 		**shift_extra,
 	}
 

@@ -66,6 +66,11 @@ r("mark.od_office", "mark", "Manual changes and regularization", "Half-day OD + 
 r("mark.phone_binding", "mark", "Punch time and GPS", "Phone binding (only the registered phone)", "On = every employee punches only from his registered phone (bound automatically the first time). Any other phone is refused and a request goes to the Dept Head (Admin > Phone approvals) and HR by mail. Off for an employee = any phone (one phone = one employee still applies)", "check", 1, source="api.py _phone_check")
 r("mark.phone_login_lock", "mark", "Punch time and GPS", "Login only on the registered phone", "On = the app cannot be logged in on another employee's registered phone (everybody), nor on any phone / browser other than the employee's own registered phone (incognito, another browser, cleared app) - a new-phone request goes to the Dept Head + HR. Dept Heads, HR, admins and System Managers may still log in elsewhere (laptop approvals); their punches still need their registered phone", "check", 1, source="api.py _login_phone_block")
 r("mark.min_out_minutes", "mark", "Punch time and GPS", "Mark Out only after (minutes from Mark In)", "Mark Out is refused until this many minutes after the Mark In it closes (stops marking IN and OUT together). 0 = off", "int", 30, source="api.py mark_attendance (MIN_OUT_MINUTES)")
+# 24 Dec 2026: for an employee whose phone's front camera does not work. Set per Employee with an override.
+r("mark.back_camera", "mark", "Camera", "Back camera allowed for attendance",
+  "On = this employee's attendance screen opens the phone's back camera and shows a Front / Back choice. Face match, blink check, "
+  "GPS and registered phone stay the same. Somebody else can hold the phone, so switch it on only for the employee who needs it", "check", 0,
+  source="api.py get_today_attendance_status (back_camera) · App.tsx Attendance")
 # 9 Dec 2026: staff on rotating 3 shifts (WTP pump / dosing operators). Set per Employee (or Project / Company) with an override.
 SHIFT_WORK_OPTIONS = ["Normal (office timing)", "Shift duty - 1 IN/OUT a day", "Shift duty - 2 IN/OUT a day"]
 r("mark.shift_work", "mark", "Shift duty (rotating shifts)", "Shift duty: Mark In / Mark Out per day",

@@ -252,4 +252,7 @@ export const DICT_6: Array<[string, string, string]> = [
   ["Privilege Leave", "अर्जित अवकाश", "Privilege Leave"],
   ["Leave Without Pay", "बिना वेतन छुट्टी", "Leave Without Pay"],
   ["This is their only location. They cannot mark attendance at all until a new location is assigned.", "यह इनकी अकेली लोकेशन है। नई लोकेशन असाइन होने तक ये हाज़िरी नहीं लगा पाएँगे।", "Ye inki akeli location hai. Nayi location assign hone tak ye attendance nahi laga payenge."],
+  ["Front camera", "सामने का कैमरा", "Front camera"],
+  ["Back camera", "पीछे का कैमरा", "Back camera"],
+  ["Back camera is on. Blink once when the phone vibrates.", "पीछे का कैमरा चालू है। फ़ोन वाइब्रेट होने पर एक बार पलक झपकाएँ।", "Back camera on hai. Phone vibrate hone par ek baar palak jhapkayein."],
 ];

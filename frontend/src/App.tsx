@@ -1205,6 +1205,9 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
   const [submitting, setSubmitting] = useState(false);
   const [nowText, setNowText] = useState("");
   const [cameraReady, setCameraReady] = useState(false);
+  // 24 Dec 2026: back camera, only for the employees HR switched it on for (server flag status.back_camera); everybody else: front camera
+  const [backCam, setBackCam] = useState(true);
+  const useBackCam = Boolean(status?.back_camera) && backCam;
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -1298,7 +1301,7 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
   const startVerifyCamera = async () => {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error("Camera is not available on this device.");
     setCameraStatus("Starting camera..."); setFaceStatus("Looking for face...");
-    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: { ideal: 720 }, height: { ideal: 720 } }, audio: false });
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: useBackCam ? "environment" : "user", width: { ideal: 720 }, height: { ideal: 720 } }, audio: false });
     streamRef.current = stream; onCameraActiveChange?.(true);
     const video = videoRef.current; const canvas = canvasRef.current;
     if (!video || !canvas) throw new Error("Camera is not ready.");
@@ -1562,11 +1565,12 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
         <h1 className="h1">Verify &amp; <span className="g">mark {verifyType === "IN" ? "in" : "out"}</span></h1>
         <div className="facebox" style={{ marginTop: 18, height: 300 }}>
           <span className="brk b1" /><span className="brk b2" /><span className="brk b3" /><span className="brk b4" />
-          <video ref={videoRef} autoPlay muted playsInline />
+          <video ref={videoRef} autoPlay muted playsInline style={useBackCam ? { transform: "none" } : undefined} />
           <canvas ref={canvasRef} hidden />
           <div className="scan"><span className="chip ok"><Ic name="camera" /> {faceStatus}</span></div>
         </div>
         <p className="sub" style={{ marginTop: 12 }}>Center your face in the frame — verification &amp; submit are automatic.</p>
+        {useBackCam && <p className="sub" style={{ marginTop: 6, fontWeight: 600 }}>Back camera is on. Blink once when the phone vibrates.</p>}
         <p className="sub" style={{ marginTop: 6, fontSize: 11.5 }}>Your face photo, device and location are recorded to verify attendance.</p>
         <div style={{ marginTop: 12, display: "flex", gap: 9, justifyContent: "center", flexWrap: "wrap" }}>
           <Chip kind="info" icon="pin">{coords ? `${coords.latitude.toFixed(4)}, ${coords.longitude.toFixed(4)}` : gpsStatus}</Chip>
@@ -1599,6 +1603,10 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
       {!faceReady && caps?.can_self_register_face && <div style={{ marginTop: 12 }}><button className="btn" type="button" onClick={() => open?.("selfFace")}><Ic name="camera" /> {status?.face_status?.pending ? "Send a new face photo" : "Register my face"}</button></div>}
       {!completed && <div style={{ marginTop: 16 }}>
         {shiftDone && <p className="sub" style={{ marginBottom: 10 }}>{status?.status_label}</p>}
+        {Boolean(status?.back_camera) && <div role="group" style={{ display: "flex", gap: 9, marginBottom: 12 }}>
+          {[false, true].map((back) => <button key={String(back)} className="btn ghost" type="button" aria-pressed={backCam === back} onClick={() => setBackCam(back)}
+            style={{ flex: 1, ...(backCam === back ? { borderColor: "var(--iris)", boxShadow: "inset 0 0 0 1px var(--iris)" } : { color: "var(--muted)" }) }}>{back ? "Back camera" : "Front camera"}</button>)}
+        </div>}
         <button className={`btn ${nextType === "IN" ? "ok" : ""}`} type="button" disabled={!canUseAction} onClick={() => openVerify(nextType)}><Ic name="check" /> Verify &amp; mark {nextType === "IN" ? "in" : "out"}</button>
       </div>}
       {completed && <div style={{ marginTop: 14 }}><Chip kind="ok" icon="check">Attendance completed</Chip></div>}
