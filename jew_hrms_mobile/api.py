@@ -2250,6 +2250,14 @@ def process_missing_attendance(days_back=None):
 
 @frappe.whitelist(allow_guest=True)
 def login(email=None, password=None, device_id=None):
+	# 25 Dec 2026: phone keyboards put a space after a dot ("name. surname"); no login id or email has a space, so drop them.
+	# The password is never changed.
+	email = "".join(str(email or "").split())
+	# other spellings accepted for a person: site_config jew_login_aliases {"typed id": "user"}. Used only when no account has the
+	# typed id; password, lock and registered phone are checked as always.
+	alias = (frappe.conf.get("jew_login_aliases") or {}).get(email.lower())
+	if alias and not frappe.db.exists("User", email) and not frappe.db.exists("User", {"username": email}):
+		email = alias
 	if not email or not password:
 		return _fail("Email and password are required", "validation_error")
 	try:

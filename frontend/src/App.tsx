@@ -813,12 +813,12 @@ function Login({ onDone, flash }: { onDone: () => void; flash: (title: string, m
         <LangPicker compact />
         <div className="field">
           <label>Employee ID or email</label>
-          <div className="inp"><Ic name="user" /><input value={username} onChange={(e) => setUsername(e.target.value)} type="text" name="usr" autoComplete="username" placeholder="EMP-00148 or email" /></div>
+          <div className="inp"><Ic name="user" /><input value={username} onChange={(e) => setUsername(e.target.value)} type="text" name="usr" inputMode="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="username" placeholder="EMP-00148 or email" /></div>
         </div>
         <div className="field">
           <label>Password</label>
           <div className="inp">
-            <input value={password} onChange={(e) => setPassword(e.target.value)} type={showPassword ? "text" : "password"} name="pwd" autoComplete="current-password" placeholder="••••••••" />
+            <input value={password} onChange={(e) => setPassword(e.target.value)} type={showPassword ? "text" : "password"} name="pwd" autoCapitalize="none" autoCorrect="off" spellCheck={false} autoComplete="current-password" placeholder="••••••••" />
             <button type="button" className="pwtoggle" onClick={() => setShowPassword((v) => !v)} aria-label={showPassword ? "Hide password" : "Show password"}><Ic name={showPassword ? "eyeoff" : "eye"} /></button>
           </div>
         </div>
