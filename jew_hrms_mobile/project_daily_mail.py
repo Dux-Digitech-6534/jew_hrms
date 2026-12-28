@@ -4,6 +4,7 @@ Who gets what lives in site_config `jew_project_daily_mail`:
     [{"project": "PROJ-0003", "recipients": ["someone@example.com"]}]
     18 Dec 2026: several projects in ONE mail and ONE Excel (a Today + Last day sheet per project):
     [{"projects": ["PROJ-0003", "PROJ-0004"], "recipients": ["someone@example.com"]}]
+    28 Dec 2026: these reports go from the "JEW" Email Account, not from "HRMS" like the other HRMS mails: see _sender().
 The Server Script "JEW Project Daily Attendance Mail" (Scheduler Event, Cron 0 14 * * * = 2:00 PM Asia/Kolkata) calls run_scheduled().
 Statuses come from punch_audit._report(), so the mail matches the Punch audit page (Mark IN/OUT, late, leave, half day, on duty).
 """
@@ -12,6 +13,7 @@ import frappe
 from frappe.utils import add_days, escape_html, formatdate, getdate, now_datetime, today
 
 CONF_KEY = "jew_project_daily_mail"
+MAIL_ACCOUNT = "JEW"   # Email Account the daily reports are sent from
 STATUS = {"P": "Present", "HD": "Half day", "A": "Absent", "L": "Leave", "OD": "On duty", "H": "Holiday", "WO": "Week off"}
 TODAY_ORDER = ["Present", "Not punched yet", "Leave", "Half day", "On duty", "Holiday", "Week off", "Absent"]
 DAY_ORDER = ["Present", "Half day", "Absent", "Leave", "On duty", "Holiday", "Week off", "Not tracked yet"]
@@ -186,16 +188,23 @@ def build_many(projects, on_date=None):
 	return subject, html, pa._xlsx_book(sheets), fname
 
 
-def send(project, recipients, on_date=None):
-	"""`project` = one project, or a list of projects that go together in one mail / one Excel (18 Dec 2026)."""
+def _sender():
+	"""Address the daily reports are sent from: the MAIL_ACCOUNT Email Account, or the HRMS account if that one is gone / off.
+	The HRMS account runs into Gmail's sending limit almost every day. A report it accepted 1-2 seconds before the limit error
+	was "Sent" in the Email Queue but the reader did not get it (24 and 28 Dec 2026). email_failover still backs up both."""
 	from jew_hrms_mobile import api
 
+	return frappe.db.get_value("Email Account", {"name": MAIL_ACCOUNT, "enable_outgoing": 1}, "email_id") or api._hrms_sender_email()
+
+
+def send(project, recipients, on_date=None):
+	"""`project` = one project, or a list of projects that go together in one mail / one Excel (18 Dec 2026)."""
 	recipients = [r.strip() for r in (recipients or []) if r and "@" in r]
 	if not recipients:
 		return None
 	projects = list(project) if isinstance(project, (list, tuple)) else [project]
 	subject, html, xlsx, fname = build_many(projects, on_date)
-	frappe.sendmail(recipients=recipients, subject=subject, message=html, sender=api._hrms_sender_email(),
+	frappe.sendmail(recipients=recipients, subject=subject, message=html, sender=_sender(),
 	                attachments=[{"fname": fname, "fcontent": xlsx}], reference_doctype="Project", reference_name=projects[0])
 	return {"project": projects, "sent_to": recipients, "subject": subject}
 
