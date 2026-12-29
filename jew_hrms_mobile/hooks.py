@@ -161,6 +161,9 @@ doc_events = {
 		],
 	},
 	"Employee": {
+		# 29 Dec 2026: the app login stays with the person when records are merged / edited (see employee_link.py)
+		"validate": "jew_hrms_mobile.employee_link.validate",
+		"after_rename": "jew_hrms_mobile.employee_link.after_rename",
 		"on_update": [
 			"jew_hrms_mobile.api.sync_employee_statutory_deductions",
 			# A Department Head (Dept Head Email) gets the "Punch Audit Team Only" role -> opens Punch audit, sees own team only

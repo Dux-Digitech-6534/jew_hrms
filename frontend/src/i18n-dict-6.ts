@@ -255,4 +255,15 @@ export const DICT_6: Array<[string, string, string]> = [
   ["Front camera", "सामने का कैमरा", "Front camera"],
   ["Back camera", "पीछे का कैमरा", "Back camera"],
   ["Back camera is on. Blink once when the phone vibrates.", "पीछे का कैमरा चालू है। फ़ोन वाइब्रेट होने पर एक बार पलक झपकाएँ।", "Back camera on hai. Phone vibrate hone par ek baar palak jhapkayein."],
+  // 29 Dec 2026: slow network, login without employee record
+  ["Slow internet", "इंटरनेट धीमा है", "Internet slow hai"],
+  ["You are still signed in. The app is connecting again by itself.", "आपका लॉगिन चालू है। ऐप अपने आप फिर से जुड़ रहा है।", "Aapka login chalu hai. App apne aap phir se connect ho raha hai."],
+  ["Slow internet, please wait. Do not close the app.", "इंटरनेट धीमा है, थोड़ा रुकें। ऐप बंद न करें।", "Internet slow hai, thoda rukein. App band na karein."],
+  ["Internet is slow - sending again", "इंटरनेट धीमा है - फिर से भेज रहे हैं", "Internet slow hai - phir se bhej rahe hain"],
+  ["Connecting…", "जुड़ रहा है…", "Connect ho raha hai…"],
+  ["Try now", "अभी कोशिश करें", "Abhi try karein"],
+  ["Sign in again", "फिर से साइन इन करें", "Phir se sign in karein"],
+  ["Login not linked", "लॉगिन जुड़ा नहीं है", "Login juda nahi hai"],
+  ["This login is not linked to an employee record, so Mark In is not shown. Please send this login ID to HR / IT:", "यह लॉगिन किसी कर्मचारी रिकॉर्ड से जुड़ा नहीं है, इसलिए Mark In नहीं दिख रहा। यह लॉगिन ID HR / IT को भेजें:", "Ye login kisi employee record se juda nahi hai, isliye Mark In nahi dikh raha. Ye login ID HR / IT ko bhejein:"],
+  ["Check again", "फिर से देखें", "Phir se check karein"],
 ];

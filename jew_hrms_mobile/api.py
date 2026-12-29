@@ -2288,6 +2288,10 @@ def get_session_user(device_id=None):
 		frappe.local.response.http_status_code = 403
 		return _fail(blocked[0], blocked[1])
 	employee = _get_employee_for_user()
+	if not employee:
+		# 29 Dec 2026: the record of this login was merged into another one - link it again, so Mark In is there
+		from jew_hrms_mobile import employee_link
+		employee = employee_link.relink_lost_login(frappe.session.user)
 	return _ok({"user": frappe.session.user, "roles": list(_roles()), "employee": _employee_payload(employee) if employee else None})
 
 

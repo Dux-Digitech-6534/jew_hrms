@@ -2,7 +2,7 @@ import { Component, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, us
 import { createPortal } from "react-dom";
 import { MapContainer, Marker, TileLayer, Circle, useMap, useMapEvents } from "react-leaflet";
 import "leaflet/dist/leaflet.css";
-import { API, call, cleanErrorMessage, logout, uploadFile } from "./api";
+import { API, call, cleanErrorMessage, isNetError, logout, uploadFile } from "./api";
 import { IconSprite, Ic, BrandMark } from "./icons";
 import { LangPicker } from "./LangPicker";
 import { getLang, translateText } from "./i18n";
@@ -400,6 +400,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode }, { failed: 
 export default function App() {
   const [theme, setTheme] = useState(localStorage.getItem("jew-theme") || "light");
   const [loggedIn, setLoggedIn] = useState<boolean | null>(null);
+  const [offline, setOffline] = useState(false);   // the server did not answer while the app was opening (weak network / restart)
   const [view, setView] = useState<View>("dashboard");
   const [viewStack, setViewStack] = useState<View[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -455,10 +456,12 @@ export default function App() {
       const c = await call<Caps>(API.capabilities);
       setSession(user);
       setCaps(applyAdminRoleVisibility(c, user?.roles));
-      setLoggedIn(true);
+      setLoggedIn(true); setOffline(false);
       try { setDashboard(await call(API.getDashboard)); } catch { setDashboard(null); }
     } catch (error) {
-      resetSessionState(); setLoggedIn(false);
+      // 29 Dec 2026: no answer is not "logged out" - keep the session and connect again (this used to open the login page)
+      if (isNetError(error)) { setOffline(true); return; }
+      resetSessionState(); setLoggedIn(false); setOffline(false);
       // login lock: this session was on a phone / browser that is not the employee's registered phone - the server logged it out
       const m = cleanErrorMessage(error);
       if (/registered phone|registered to another employee/i.test(m)) flash("Login blocked", m);
@@ -688,8 +691,11 @@ export default function App() {
     ].filter((i) => i.show);
   }, [caps.can_mark_attendance, caps.can_apply_leave, caps.can_view_admin]);
 
+  if (offline && !loggedIn) {
+    return <><IconSprite /><SlowNetwork retry={() => loadBase(true)} signIn={() => { setOffline(false); setLoggedIn(false); }} /></>;
+  }
   if (loggedIn === null) {
-    return <div className="shell center"><IconSprite /><div className="loader">Loading JEW HRMS…</div></div>;
+    return <div className="shell center"><IconSprite /><div className="loader">Loading JEW HRMS…<SlowHint /></div></div>;
   }
   if (!loggedIn) {
     return <><IconSprite /><Login onDone={() => loadBase(true)} flash={flash} /></>;
@@ -719,7 +725,7 @@ export default function App() {
 
         <PullToRefresh onRefresh={refreshCurrent} refreshing={refreshing}>
           <main className={`page ${showTabs ? "" : "noTab"}`}>
-            {view === "dashboard" && <Dashboard data={dashboard} open={open} caps={caps} flash={flash} session={session} />}
+            {view === "dashboard" && <Dashboard data={dashboard} open={open} caps={caps} flash={flash} session={session} recheck={() => loadBase(true)} />}
             {view === "attendance" && <Attendance flash={flash} open={open} caps={caps} initialStatus={adminData.attendanceStatus} onCameraActiveChange={setCameraActive} onMarked={async () => { const [dash, status] = await Promise.all([call(API.getDashboard), call(API.getTodayAttendanceStatus)]); setDashboard(dash); setAdminData((prev: any) => ({ ...prev, attendanceStatus: status })); }} />}
             {view === "history" && <History data={history} caps={caps} flash={flash} />}
             {view === "leave" && <Leave data={leaveData} caps={caps} flash={flash} me={session?.employee} reload={() => open("leave")} />}
@@ -831,6 +837,38 @@ function Login({ onDone, flash }: { onDone: () => void; flash: (title: string, m
       </div>
     </div>
   );
+}
+
+// Under "Loading JEW HRMS…" when it takes long, so nobody closes the app thinking it hangs
+function SlowHint() {
+  const [show, setShow] = useState(false);
+  useEffect(() => { const timer = window.setTimeout(() => setShow(true), 8000); return () => window.clearTimeout(timer); }, []);
+  return show ? <p className="sub" style={{ marginTop: 12, fontWeight: 400 }}>Slow internet, please wait. Do not close the app.</p> : null;
+}
+
+// Shown instead of the login page when the server does not answer while the app opens. Tries again every 5 seconds by itself.
+function SlowNetwork({ retry, signIn }: { retry: () => Promise<void>; signIn: () => void }) {
+  const [busy, setBusy] = useState(false);
+  const running = useRef(false);
+  const go = async () => {
+    if (running.current) return;
+    running.current = true; setBusy(true);
+    try { await retry(); } finally { running.current = false; setBusy(false); }
+  };
+  useEffect(() => {
+    const timer = window.setInterval(() => void go(), 5000);
+    const online = () => void go();
+    window.addEventListener("online", online);
+    return () => { window.clearInterval(timer); window.removeEventListener("online", online); };
+  }, []);
+  return <div className="shell center">
+    <div className="empty" style={{ maxWidth: 320 }}>
+      <h3>Slow internet</h3>
+      <p>You are still signed in. The app is connecting again by itself.</p>
+      <div style={{ marginTop: 16 }}><button className="btn" type="button" disabled={busy} onClick={() => void go()}><Ic name="refresh" className={busy ? "ic spin" : "ic"} /> {busy ? "Connecting…" : "Try now"}</button></div>
+      <button type="button" onClick={signIn} style={{ marginTop: 16, background: "none", border: 0, color: "var(--muted)", fontSize: 12.5, textDecoration: "underline" }}>Sign in again</button>
+    </div>
+  </div>;
 }
 
 function NotPermitted() {
@@ -1135,7 +1173,7 @@ function statusChipKind(status?: string) {
   return "pend";
 }
 
-function Dashboard({ data, open, caps, flash, session }: any) {
+function Dashboard({ data, open, caps, flash, session, recheck }: any) {
   const emp = data?.employee || session?.employee || {};
   const t = data?.today || {};
   const status = data?.attendance_status || {};
@@ -1154,6 +1192,14 @@ function Dashboard({ data, open, caps, flash, session }: any) {
     <p className="eyebrow">Today overview</p>
     <h1 className="h1">{greeting()},<br /><span className="g">{name}</span></h1>
     <p className="sub"><span className="num">{fmtDMY(t.date || today())}</span> · {data?.shift || "General shift"}</p>
+
+    {/* 29 Dec 2026: this used to be a silent home screen without Mark In */}
+    {session && !session.employee && !caps.can_mark_attendance && !caps.can_view_admin && <div className="card" style={{ marginTop: 15 }}>
+      <Chip kind="pend" icon="user">Login not linked</Chip>
+      <p className="sub" style={{ marginTop: 9 }}>This login is not linked to an employee record, so Mark In is not shown. Please send this login ID to HR / IT:</p>
+      <div className="mono" style={{ fontSize: 13, fontWeight: 600, wordBreak: "break-all" }}>{session.user}</div>
+      <div style={{ marginTop: 12 }}><button className="btn" type="button" onClick={() => void recheck?.()}><Ic name="refresh" /> Check again</button></div>
+    </div>}
 
     <div className="card accent" style={{ marginTop: 15, display: "flex", alignItems: "center", gap: 12 }}>
       <div style={{ flex: 1 }}>
@@ -1434,7 +1480,19 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
       setGpsStatus(currentCoords ? "Captured" : "Skipped"); setFaceStatus("Verifying face");
       const firstTry = triesRef.current === 1;
       const clientTimings = JSON.stringify({ v: 1, try: triesRef.current, cam: firstTry ? camMsRef.current : 0, cap: capMs, gps: gpsMs, pw: usedPre ? 1 : 0, lead: Math.round(performance.now() - (firstTry ? tapRef.current : tConfirm)) });
-      const send = (c: GeolocationCoordinates | null) => call(API.markAttendance, { type: verifyType, face_image: capturedImage, latitude: c?.latitude, longitude: c?.longitude, accuracy: c?.accuracy, timestamp: new Date().toISOString(), device_id: getDeviceId(), client_timings: clientTimings, ...(liveFrames ? { liveness_challenge: challenge.token, liveness_frames: liveFrames } : {}) });
+      const sendOnce = (c: GeolocationCoordinates | null) => call(API.markAttendance, { type: verifyType, face_image: capturedImage, latitude: c?.latitude, longitude: c?.longitude, accuracy: c?.accuracy, timestamp: new Date().toISOString(), device_id: getDeviceId(), client_timings: clientTimings, ...(liveFrames ? { liveness_challenge: challenge.token, liveness_frames: liveFrames } : {}) });
+      // 29 Dec 2026: the connection broke while the punch was being sent - send the same punch once more. It cannot be doubled:
+      // the server refuses a second Mark In / Mark Out, and the check in the catch below then shows it as done.
+      const send = async (c: GeolocationCoordinates | null) => {
+        try { return await sendOnce(c); }
+        catch (err) {
+          if (!isNetError(err) || cancelled()) throw err;
+          setFaceStatus("Internet is slow - sending again");
+          await regSleepMs(2500);
+          if (cancelled()) throw err;
+          return sendOnce(c);
+        }
+      };
       let result: any;
       try { result = await send(currentCoords); }
       catch (err: any) {

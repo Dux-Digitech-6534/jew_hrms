@@ -88,17 +88,50 @@ declare global {
   }
 }
 
-export async function call<T = any>(method: string, params: Params = {}): Promise<T> {
-  const form = new FormData();
-  Object.entries(params).forEach(([key, value]) => {
-    if (value !== undefined && value !== null) form.append(key, typeof value === "object" ? JSON.stringify(value) : String(value));
-  });
+// 29 Dec 2026: weak 4G / a server restart. "No answer" is not the same as "refused": the app must not throw a signed-in person
+// to the login page for it, and must try again by itself.
+export const NET_MESSAGE = "Internet is slow. Please check your connection and try again.";
+export class NetError extends Error {
+  constructor() { super(NET_MESSAGE); this.name = "NetError"; }
+}
+export const isNetError = (error: unknown): boolean => error instanceof NetError;
 
-  const response = await fetch(`/api/method/${method}`, {
-    method: "POST",
-    credentials: "include",
-    headers: window.frappe?.csrf_token ? { "X-Frappe-CSRF-Token": window.frappe.csrf_token } : {},
-    body: form
+// Only calls that read are sent again here; the punch has its own second try on the Mark In screen.
+const READ_CALL = /\.(get_\w+|capabilities|my_last_punch_place|check_my_geofence)$/;
+const READ_WAITS = [800, 2000, 4000];
+const READ_TIMEOUT_MS = 45000;
+const pause = (ms: number) => new Promise<void>((done) => window.setTimeout(done, ms));
+
+async function post(method: string, makeBody: () => FormData): Promise<Response> {
+  const read = READ_CALL.test(method);
+  const waits = read ? READ_WAITS : [];
+  let late = 0;   // no answer in time: ask once more, not four times (a busy server must not get more work)
+  for (let attempt = 0; ; attempt += 1) {
+    // only reads get a time limit: a punch with its photos may need minutes on a weak network
+    const abort = read ? new AbortController() : null;
+    const timer = abort ? window.setTimeout(() => { late += 1; abort.abort(); }, READ_TIMEOUT_MS) : 0;
+    try {
+      const response = await fetch(`/api/method/${method}`, {
+        method: "POST",
+        credentials: "include",
+        headers: window.frappe?.csrf_token ? { "X-Frappe-CSRF-Token": window.frappe.csrf_token } : {},
+        body: makeBody(),
+        signal: abort?.signal
+      });
+      if (![502, 503, 504].includes(response.status)) return response;
+    } catch { /* no connection, or no answer in time */ } finally { window.clearTimeout(timer); }
+    if (attempt >= waits.length || late > 1) throw new NetError();
+    await pause(waits[attempt]);
+  }
+}
+
+export async function call<T = any>(method: string, params: Params = {}): Promise<T> {
+  const response = await post(method, () => {
+    const form = new FormData();
+    Object.entries(params).forEach(([key, value]) => {
+      if (value !== undefined && value !== null) form.append(key, typeof value === "object" ? JSON.stringify(value) : String(value));
+    });
+    return form;
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
