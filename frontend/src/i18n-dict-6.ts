@@ -266,4 +266,18 @@ export const DICT_6: Array<[string, string, string]> = [
   ["Login not linked", "लॉगिन जुड़ा नहीं है", "Login juda nahi hai"],
   ["This login is not linked to an employee record, so Mark In is not shown. Please send this login ID to HR / IT:", "यह लॉगिन किसी कर्मचारी रिकॉर्ड से जुड़ा नहीं है, इसलिए Mark In नहीं दिख रहा। यह लॉगिन ID HR / IT को भेजें:", "Ye login kisi employee record se juda nahi hai, isliye Mark In nahi dikh raha. Ye login ID HR / IT ko bhejein:"],
   ["Check again", "फिर से देखें", "Phir se check karein"],
+  // 29 Dec 2026: why the phone gives no location, and what to do
+  ["Location is not allowed for this app", "इस ऐप को लोकेशन की अनुमति नहीं है", "Is app ko location ki permission nahi hai"],
+  ["Phone location is off", "फ़ोन की लोकेशन बंद है", "Phone ki location band hai"],
+  ["Location not found", "लोकेशन नहीं मिली", "Location nahi mili"],
+  ["What to do", "क्या करें", "Kya karein"],
+  ["Open the phone Settings, then Apps, JEW HRMS, Permissions, Location.", "फ़ोन की Settings खोलें, फिर Apps, JEW HRMS, Permissions, Location.", "Phone ki Settings kholein, phir Apps, JEW HRMS, Permissions, Location."],
+  ["Choose: Allow only while using the app. Turn on: Use precise location.", "यह चुनें: Allow only while using the app. यह चालू करें: Use precise location.", "Ye chunein: Allow only while using the app. Ye ON karein: Use precise location."],
+  ["Come back to this screen.", "इस स्क्रीन पर वापस आएँ।", "Is screen par wapas aayein."],
+  ["Tap the icon on the left of the web address, then Permissions, Location, Allow.", "वेब पते के बाईं तरफ़ वाला निशान दबाएँ, फिर Permissions, Location, Allow.", "Web address ke left wala icon dabayein, phir Permissions, Location, Allow."],
+  ["Swipe down from the top of the phone and turn on Location.", "फ़ोन में ऊपर से नीचे स्वाइप करें और Location चालू करें।", "Phone mein upar se neeche swipe karein aur Location ON karein."],
+  ["Come back to this screen and wait 30 seconds.", "इस स्क्रीन पर वापस आएँ और 30 सेकंड रुकें।", "Is screen par wapas aayein aur 30 second rukein."],
+  ["Swipe down from the top of the phone and check that Location is on.", "फ़ोन में ऊपर से नीचे स्वाइप करें और देखें कि Location चालू है।", "Phone mein upar se neeche swipe karein aur dekhein ki Location ON hai."],
+  ["Stand in the open, away from walls and roofs, and wait 30 seconds.", "दीवार और छत से दूर खुले में खड़े हों और 30 सेकंड रुकें।", "Deewar aur chhat se door khule mein khade hon aur 30 second rukein."],
+  ["Try again", "फिर से कोशिश करें", "Phir se try karein"],
 ];

@@ -1233,6 +1233,37 @@ function Dashboard({ data, open, caps, flash, session, recheck }: any) {
   </>;
 }
 
+// 29 Dec 2026: "Location is off" was shown for three different problems. Say which one it is and what to do on the phone.
+type LocationWhy = "denied" | "off" | "weak";
+const LOCATION_HELP: Record<LocationWhy, { title: string; app: string[]; web: string[] }> = {
+  denied: {
+    title: "Location is not allowed for this app",
+    app: ["Open the phone Settings, then Apps, JEW HRMS, Permissions, Location.", "Choose: Allow only while using the app. Turn on: Use precise location.", "Come back to this screen."],
+    web: ["Tap the icon on the left of the web address, then Permissions, Location, Allow.", "Come back to this screen."]
+  },
+  off: {
+    title: "Phone location is off",
+    app: ["Swipe down from the top of the phone and turn on Location.", "Come back to this screen and wait 30 seconds."],
+    web: ["Swipe down from the top of the phone and turn on Location.", "Come back to this screen and wait 30 seconds."]
+  },
+  weak: {
+    title: "Location not found",
+    app: ["Swipe down from the top of the phone and check that Location is on.", "Stand in the open, away from walls and roofs, and wait 30 seconds."],
+    web: ["Swipe down from the top of the phone and check that Location is on.", "Stand in the open, away from walls and roofs, and wait 30 seconds."]
+  }
+};
+
+function LocationHelp({ why, retry }: { why: LocationWhy; retry: () => void }) {
+  const native = Boolean((window as any).Capacitor?.isNativePlatform?.());
+  return <div className="card" style={{ margin: "10px auto 0", maxWidth: 340, textAlign: "left", padding: "12px 14px" }}>
+    <b style={{ fontSize: 13 }}>What to do</b>
+    <ol style={{ margin: "6px 0 0", paddingLeft: 20, fontSize: 12.5, lineHeight: 1.6 }}>
+      {(native ? LOCATION_HELP[why].app : LOCATION_HELP[why].web).map((step) => <li key={step}>{step}</li>)}
+    </ol>
+    <button className="btn ghost" type="button" style={{ marginTop: 10, width: "100%" }} onClick={retry}><Ic name="refresh" /> <span>Try again</span></button>
+  </div>;
+}
+
 function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open, caps }: any) {
   const [status, setStatus] = useState<any>(initialStatus || null);
   const [verifyType, setVerifyType] = useState<"IN" | "OUT" | null>(null);
@@ -1281,27 +1312,31 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
   // accurate fix, stopping early once it is GOOD_ACC_M or better. Coarse network location is used only when GPS gives nothing.
   const GOOD_ACC_M = 50, OK_ACC_M = 100, GPS_WAIT_MS = 12000;
   const bestFix = (highAccuracy: boolean, waitMs: number) => new Promise<GeolocationCoordinates>((resolve, reject) => {
-    let best: GeolocationCoordinates | null = null, done = false, watchId = -1;
+    let best: GeolocationCoordinates | null = null, done = false, watchId = -1, lastCode = 3;
     const finish = (err?: any) => {
       if (done) return;
       done = true; window.clearTimeout(timer);
       try { navigator.geolocation.clearWatch(watchId); } catch { /* ignore */ }
-      if (best) resolve(best); else reject(err || { code: 3 });
+      if (best) resolve(best); else reject(err || { code: lastCode });
     };
     const timer = window.setTimeout(() => finish(), waitMs);
     watchId = navigator.geolocation.watchPosition((pos) => {
       if (!best || pos.coords.accuracy < best.accuracy) best = pos.coords;
       if (pos.coords.accuracy <= GOOD_ACC_M) finish();
-    }, (err) => { if (err && err.code === 1) finish(err); /* timeout / unavailable: keep listening until waitMs */ },
+    }, (err) => { if (err?.code) lastCode = err.code; if (err && err.code === 1) finish(err); /* timeout / unavailable: keep listening until waitMs */ },
     { enableHighAccuracy: highAccuracy, timeout: waitMs, maximumAge: 0 });
   });
   const getCurrentLocation = async (): Promise<GeolocationCoordinates> => {
     if (!navigator.geolocation) throw new Error("Location is not available on this device.");
     try { return await bestFix(true, GPS_WAIT_MS); }
     catch (err: any) {
-      if (err && err.code === 1) throw new Error("Location is turned off for this app. Please enable location/GPS and allow access, then try again.");
+      const notAllowed = () => Object.assign(new Error("Location is turned off for this app. Please enable location/GPS and allow access, then try again."), { why: "denied" });
+      if (err && err.code === 1) throw notAllowed();
       try { return await bestFix(false, 15000); }
-      catch { throw new Error("Could not get your location. Please turn on GPS/location and try again in an open area."); }
+      catch (err2: any) {
+        if (err2?.code === 1) throw notAllowed();
+        throw Object.assign(new Error("Could not get your location. Please turn on GPS/location and try again in an open area."), { why: err2?.code === 2 || err?.code === 2 ? "off" : "weak" });
+      }
     }
   };
   // The GPS fix is the slowest part on a cold phone, so it starts as soon as Mark In / Mark Out is possible (screen opened) and the
@@ -1590,7 +1625,8 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
     call<any>(API.myLastPunchPlace).then((r) => { if (!stop) setLastPlace(r?.found ? r : { found: false }); }).catch(() => undefined);
     return () => { stop = true; };
   }, [geoMode, status?.out_time]);
-  const [geoInfo, setGeoInfo] = useState<{ state: "loading" | "off" | "ok"; site?: string; radius?: number; distance?: number; inside?: boolean }>({ state: "loading" });
+  const [geoInfo, setGeoInfo] = useState<{ state: "loading" | "off" | "ok"; why?: LocationWhy; site?: string; radius?: number; distance?: number; inside?: boolean }>({ state: "loading" });
+  const geoRunRef = useRef<(() => Promise<void>) | null>(null);
   useEffect(() => {
     if (verifyType || !geoActive || !navigator.geolocation) return;
     let stop = false;
@@ -1602,8 +1638,8 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
         const p = fresh || getCurrentLocation();
         if (!fresh) { p.catch(() => undefined); prewarmRef.current = { p, at: Date.now() }; }
         c = await p;
-      } catch {
-        if (!stop) setGeoInfo({ state: "off" });
+      } catch (error: any) {
+        if (!stop) setGeoInfo({ state: "off", why: error?.why || "weak" });
         return;
       }
       try {
@@ -1612,8 +1648,16 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
       } catch { /* card keeps its last value; the punch still checks on the server */ }
     };
     void run();
+    geoRunRef.current = async () => { prewarmRef.current = null; setGeoInfo({ state: "loading" }); await run(); };
     const t = window.setInterval(() => { if (document.visibilityState === "visible") void run(); }, 20000);
-    return () => { stop = true; window.clearInterval(t); };
+    // back from the phone's Settings: look again at once (a short pause is only the permission question itself)
+    let hiddenAt = 0;
+    const back = () => {
+      if (document.visibilityState !== "visible") { hiddenAt = Date.now(); return; }
+      if (hiddenAt && Date.now() - hiddenAt > 5000) { prewarmRef.current = null; void run(); }
+    };
+    document.addEventListener("visibilitychange", back);
+    return () => { stop = true; geoRunRef.current = null; window.clearInterval(t); document.removeEventListener("visibilitychange", back); };
   }, [verifyType, geoActive]);
 
   if (verifyType) {
@@ -1683,10 +1727,11 @@ function Attendance({ flash, onMarked, initialStatus, onCameraActiveChange, open
               ? <><b>{`${Math.round(lastPlace.distance || 0)} m from site`}</b> · <b style={{ color: lastPlace.inside ? "var(--ok)" : "var(--err)" }}>{lastPlace.inside ? "Inside" : "Outside"}</b> <span style={{ color: "var(--muted)" }}>{`(${lastPlace.log_type} ${lastPlace.time})`}</span></>
               : <b>—</b>)
             : geoInfo.state === "loading" ? <b>Getting your location…</b>
-            : geoInfo.state === "off" ? <b style={{ color: "var(--err)" }}>Location is off: please turn it on</b>
+            : geoInfo.state === "off" ? <b style={{ color: "var(--err)" }}>{LOCATION_HELP[geoInfo.why || "weak"].title}</b>
             : <><b>{`${Math.round(geoInfo.distance || 0)} m from site`}</b> · <b style={{ color: geoInfo.inside ? "var(--ok)" : "var(--err)" }}>{geoInfo.inside ? "Inside" : `Outside, move ${Math.max(1, Math.ceil((geoInfo.distance || 0) - (geoInfo.radius || 0)))} m closer`}</b></>}
         </div>
       </div>
+      {geoMode === "live" && geoInfo.state === "off" && <LocationHelp why={geoInfo.why || "weak"} retry={() => geoRunRef.current?.()} />}
       <div style={{ marginTop: 12, display: "flex", gap: 9, justifyContent: "center", flexWrap: "wrap" }}>
         <Chip kind={faceReady ? "info" : "pend"} icon="camera">{faceReady ? "Face ready" : "Face pending"}</Chip>
       </div>
